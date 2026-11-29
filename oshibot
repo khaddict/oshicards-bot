@@ -1720,7 +1720,8 @@ sell_list() {
       warn "$name #$num: $price gems is outside the site's range ($lo to $( ((hi > 0)) && echo "$hi" || echo "no limit")), skipped"; continue
     fi
     idle "$(rand 3 8)"
-    if ! call_action createListingAction "$path" "$(jq -nc --argjson i "$copy" --argjson p "$price" --argjson h "$hours" --argjson l "$last" '[$i, $p, $h, $l]')" "$html"; then
+    # true = the "I may lose my last free copy" box, ticked for every card
+    if ! call_action createListingAction "$path" "$(jq -nc --argjson i "$copy" --argjson p "$price" --argjson h "$hours" '[$i, $p, $h, true]')" "$html"; then
       [[ $ACT_STATUS == 403 || $ACT_STATUS == 429 ]] && { rm -f "$html"; halt "a listing answered HTTP $ACT_STATUS"; return 3; }
       warn "$name #$num: listing refused (HTTP $ACT_STATUS)"; continue
     fi
