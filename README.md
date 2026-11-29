@@ -213,14 +213,13 @@ Games played without mistakes every day, and rewards claimed within hours, are a
 
 ## 💰 Bulk selling
 
-`oshibot sell` puts your epics and legendaries up for sale. Nothing is sold until you run it.
+`oshibot sell` puts your epics and legendaries up for sale. It only runs when you start it, in your terminal.
 
 - It takes every epic and legendary copy numbered above 100 that is not locked and not already on sale, **including the only copy of a card**.
 - Epics go for `SELL_EPIC_PRICE` gems (20 by default), legendaries for `SELL_LEGENDARY_PRICE` (80), for `SELL_HOURS` hours (72).
-- It shows the cards and waits for your yes (`--yes` skips the question). They then join a **sell queue**.
-- The market holds at most 20 of your listings at once. What fits is listed right away, legendaries first. The service lists the rest after each pack session, as listings sell. A queued card whose listing expires unsold is listed again.
-- A card leaves the queue once it is sold, locked by you, or refused by the site (its price outside the site's range for it, at least a third of its value).
-- Run `oshibot sell` again to add the cards pulled since. `oshibot sell stop` empties the queue, and the cards already on the market stay there.
+- It shows the cards and waits for your yes (`--yes` skips the question).
+- The market holds at most 20 of your listings at once. What fits is listed right away, legendaries first. The command then stays in the terminal, checks every few minutes, and lists the next cards as listings sell, until every card is on the market. Ctrl+C stops it, and the cards already listed stay on the market.
+- A card whose price falls outside the site's range for it (at least a third of its value) is left out.
 
 ## 🔔 Discord
 
@@ -252,7 +251,7 @@ Set a webhook with `oshibot webhook <url>` (Discord > channel > Edit > Integrati
 | `oshibot routine` | Run the nightly routine now: games, missions, rewards, recap |
 | `oshibot recap [preview]` | Post the recap now, or print it without posting |
 | `oshibot friend [username]` | List your friends, or pick the one for the message mission |
-| `oshibot sell [--yes\|stop]` | Queue your epics and legendaries numbered above 100 for sale, or empty the queue |
+| `oshibot sell [--yes]` | Sell your epics and legendaries numbered above 100, listing more as market slots free up |
 | `oshibot pause <duration>` | Stop playing for a while: `3d`, `12h`, `45m` |
 | `oshibot resume` | Cancel a pause, or restart after a safety stop |
 | `oshibot status` | Account, profile, stock, games, routine, next session, today's pulls |
@@ -313,7 +312,6 @@ Everything lives next to the script and is ignored by git:
 | `history.tsv` | One line per opened pack, used by `stats` and the recap |
 | `rarity.tsv` | Rarity and anime of every card the tool has seen, used by the mini-games |
 | `digest.tsv` | Events waiting for the next recap |
-| `sell.queue` | Cards waiting in the sell queue |
 | `state`, `pause`, `halted` | Runtime state |
 
 ## ⚠️ Limitations
