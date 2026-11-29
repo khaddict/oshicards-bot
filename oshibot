@@ -19,6 +19,7 @@ DIGEST="$DIR/digest.tsv"
 PAUSE="$DIR/pause"
 HALT="$DIR/halted"
 RARITIES="$DIR/rarity.tsv"
+SELLQ="$DIR/sell.queue"
 LOCK="$DIR/.lock"
 
 REF="dxfbhiodyzhizffghkoi"
@@ -1676,14 +1677,19 @@ my_copies() {
 }
 
 # Writes to file $1 the copies "oshibot sell" may list, legendaries first, least valuable first:
-# "copy<TAB>card<TAB>number<TAB>rarity<TAB>price<TAB>only copy<TAB>value<TAB>name". Prints the free market slots.
+# "copy<TAB>card<TAB>number<TAB>rarity<TAB>price<TAB>only copy<TAB>value<TAB>name", and to $1.listed
+# the ids of those already on sale. Sets SELL_SLOTS and SELL_MAX. 0 = ok, 1 = unreadable, 2 = dead session
+SELL_SLOTS=0
+SELL_MAX=0
 sell_plan() {
   local out=$1 locked r price copies rc
+  : >"$out"; : >"$out.listed"
   load_browser
   ensure_session; rc=$?
-  (( rc == 0 )) || return 2
+  (( rc == 0 )) || return $(( rc == 2 ? 2 : 1 ))
   sb_rpc market_my_activity '{}' || { err "market unreachable (HTTP $HTTP_STATUS)"; return 1; }
-  jq -r '"\((.max_active // 0) - (.active_count // 0))\t\(.max_active // 0)"' <<<"$HTTP_BODY"
+  SELL_MAX=$(jq -r '.max_active // 0' <<<"$HTTP_BODY")
+  SELL_SLOTS=$(jq -r '(.max_active // 0) - (.active_count // 0)' <<<"$HTTP_BODY")
   sb_rpc my_locked_copies '{}' || { err "locked copies unreadable (HTTP $HTTP_STATUS)"; return 1; }
   locked=$(jq -c '[.[].copy_id]' <<<"$HTTP_BODY")
   for r in legendary epic; do
@@ -1694,12 +1700,17 @@ sell_plan() {
       | map(select(.print_no != null and .print_no > 100 and .listed == null and (.copy_id as $c | $locked | index($c) | not)))
       | sort_by(.value) | .[]
       | [.copy_id, .card_id, .print_no, .rarity, $price, ($n[.card_id | tostring] == 1), .value, .name] | @tsv' <<<"$copies" >>"$out"
+    jq -r '.[] | select(.listed != null) | .copy_id' <<<"$copies" >>"$out.listed"
   done
 }
 
-# lists the first $2 copies of plan file $1. 0 = ok, 3 = safety stop
+# Lists the first $2 copies of plan file $1. Sets SELL_LISTED, and SELL_DROP to the copies the
+# site will never take. 0 = ok, 1 = market unreachable, 2 = dead session, 3 = safety stop
+SELL_LISTED=0
+SELL_DROP=""
 sell_list() {
-  local plan=$1 slots=$2 path="/$LOCALE/market?tab=sell" html copy card num rar price last value name lo hi hours e n=0 rc
+  local plan=$1 slots=$2 path="/$LOCALE/market?tab=sell" html copy card num rar price last value name lo hi hours e rc
+  SELL_LISTED=0; SELL_DROP=""
   load_browser
   ensure_session; rc=$?
   (( rc == 2 )) && return 2
@@ -1717,7 +1728,8 @@ sell_list() {
       (if .price_cap then ([.price_cap.min, .price_cap.factor * $v] | max) else 0 end),
       (if (.durations // [$h]) | index($h) then $h else (.durations | max) end)] | @tsv' <<<"$HTTP_BODY")
     if (( price < lo )) || (( hi > 0 && price > hi )); then
-      warn "$name #$num: $price gems is outside the site's range ($lo to $( ((hi > 0)) && echo "$hi" || echo "no limit")), skipped"; continue
+      warn "$name #$num: $price gems is outside the site's range ($lo to $( ((hi > 0)) && echo "$hi" || echo "no limit")), left out"
+      SELL_DROP+="$copy "; continue
     fi
     idle "$(rand 3 8)"
     # true = the "I may lose my last free copy" box, ticked for every card
@@ -1726,13 +1738,39 @@ sell_list() {
       warn "$name #$num: listing refused (HTTP $ACT_STATUS)"; continue
     fi
     e=$(jq -r '.error // empty' <<<"$ACT_BODY" 2>/dev/null)
-    if [[ -n $e ]]; then warn "$name #$num: $e"; continue; fi
-    n=$((n + 1))
-    ok "$rar $name #$num listed for $price gems ($n/$slots)"
-    (( n >= slots )) && break
+    if [[ -n $e ]]; then warn "$name #$num: $e, left out"; SELL_DROP+="$copy "; continue; fi
+    SELL_LISTED=$((SELL_LISTED + 1))
+    ok "$rar $name #$num listed for $price gems ($SELL_LISTED/$slots)"
+    (( SELL_LISTED >= slots )) && break
   done <"$plan"
   rm -f "$html"
-  ok "$n card(s) listed for $SELL_HOURS hours"
+}
+
+# Fills the free market slots from the sell queue. A queued copy leaves the queue once it is
+# sold; one whose listing expires is listed again. 0 = ok, 2 = dead session, 3 = safety stop
+sell_refill() {
+  local plan todo rc=0 waiting
+  [[ -s $SELLQ ]] || return 0
+  plan=$(mktemp); todo=$(mktemp)
+  sell_plan "$plan"; rc=$?
+  if (( rc != 0 )); then
+    rm -f "$plan" "$plan.listed" "$todo"; (( rc == 2 )) && return 2; return 0
+  fi
+  awk -F'\t' 'FILENAME == ARGV[1] { q[$1]; next } ($1 in q)' "$SELLQ" "$plan" >"$todo"
+  if (( SELL_SLOTS > 0 )) && [[ -s $todo ]]; then
+    sell_list "$todo" "$SELL_SLOTS"; rc=$?
+  fi
+  { cut -f1 "$todo"; cat "$plan.listed"; } |
+    awk -v drop=" $SELL_DROP" 'FILENAME == ARGV[1] { q[$1]; next } ($1 in q) && index(drop, " " $1 " ") == 0' "$SELLQ" - | sort -u >"$SELLQ.tmp"
+  mv "$SELLQ.tmp" "$SELLQ"
+  waiting=$(( $(wc -l <"$todo") - SELL_LISTED - $(wc -w <<<"$SELL_DROP") ))
+  rm -f "$plan" "$plan.listed" "$todo"
+  if [[ ! -s $SELLQ ]]; then
+    rm -f "$SELLQ"; ok "sell queue done: every queued card is sold"
+  elif (( waiting > 0 )); then
+    log "sell queue: $waiting card(s) waiting for a free market slot"
+  fi
+  return $(( rc == 1 ? 0 : rc ))
 }
 
 # ---------- schedule ----------
@@ -1973,6 +2011,10 @@ cmd_run() {
       sleep "$(rand 5 30)"
       locked claim_missions; rc=$?
     fi
+    if (( rc == 0 )) && [[ -s $SELLQ ]]; then
+      sleep "$(rand 10 40)"
+      locked sell_refill; rc=$?
+    fi
     loop_stop "$rc"
   done
 }
@@ -1993,7 +2035,7 @@ restart_service() {
 # when run with sudo, hand the data files back to the owner of the directory
 fix_owner() {
   (( EUID == 0 )) || return 0
-  chown -f "$(stat -c %U:%G "$DIR")" "$SESSION" "$DEVICE" "$PROFILE" "$CONFIG" "$STATE" "$HISTORY" "$DIGEST" "$RARITIES" "$PAUSE" "$HALT" "$LOCK" 2>/dev/null
+  chown -f "$(stat -c %U:%G "$DIR")" "$SESSION" "$DEVICE" "$PROFILE" "$CONFIG" "$STATE" "$HISTORY" "$DIGEST" "$RARITIES" "$SELLQ" "$PAUSE" "$HALT" "$LOCK" 2>/dev/null
   return 0
 }
 
@@ -2190,41 +2232,51 @@ cmd_packs() {
 }
 
 cmd_sell() {
-  local yes=0 a plan slots max total rc copy card num rar price last value name
+  local yes=0 a plan new n=0 copy card num rar price last value name queued listed
   for a in "$@"; do
     case $a in
       -y | --yes) yes=1 ;;
-      *) die "usage: oshibot sell [--yes]" ;;
+      stop) rm -f "$SELLQ"; ok "sell queue emptied, the cards already on the market stay there"; return 0 ;;
+      *) die "usage: oshibot sell [--yes | stop]" ;;
     esac
   done
   [[ $SELL_EPIC_PRICE =~ ^[1-9][0-9]*$ && $SELL_LEGENDARY_PRICE =~ ^[1-9][0-9]*$ ]] || die "SELL_EPIC_PRICE and SELL_LEGENDARY_PRICE must be numbers of gems"
   ensure_profile
-  plan=$(mktemp)
-  locked sell_plan "$plan" >"$plan.slots"
-  IFS=$'\t' read -r slots max <"$plan.slots"
-  rm -f "$plan.slots"
-  [[ $slots =~ ^-?[0-9]+$ ]] || { rm -f "$plan"; die "could not read your market and copies"; }
-  total=$(wc -l <"$plan")
-  echo "Market: ${B}$(( max - slots ))/$max${R} listings in use. Copies that can go: ${B}$total${R} (epic and legendary, numbered above 100, not locked, not on sale)."
-  if (( total == 0 )); then
-    rm -f "$plan"; log "nothing to list"; return 0
+  plan=$(mktemp); new=$(mktemp)
+  locked sell_plan "$plan" || { rm -f "$plan" "$plan.listed" "$new"; die "could not read your market and copies"; }
+  touch "$SELLQ"
+  awk -F'\t' 'FILENAME == ARGV[1] { q[$1]; next } !($1 in q)' "$SELLQ" "$plan" >"$new"
+  queued=$(awk -F'\t' 'FILENAME == ARGV[1] { q[$1]; next } ($1 in q)' "$SELLQ" "$plan" | wc -l)
+  listed=$(awk 'FILENAME == ARGV[1] { q[$1]; next } ($1 in q)' "$SELLQ" "$plan.listed" | wc -l)
+  [[ -s $SELLQ ]] || rm -f "$SELLQ"
+  echo "Market: ${B}$(( SELL_MAX - SELL_SLOTS ))/$SELL_MAX${R} listings in use."
+  echo "Sell queue: ${B}$queued${R} card(s) waiting, ${B}$listed${R} on the market."
+  if [[ ! -s $new ]]; then
+    rm -f "$plan" "$plan.listed" "$new"; log "no new epic or legendary to add (numbered above 100, not locked, not on sale)"; return 0
   fi
-  if (( slots <= 0 )); then
-    rm -f "$plan"; log "the market is full: run it again once some listings sell or expire"; return 0
-  fi
-  (( slots > total )) && slots=$total
-  echo "Listing ${B}$slots${R} of them for $SELL_HOURS hours:"
-  head -n "$slots" "$plan" | while IFS=$'\t' read -r copy card num rar price last value name; do
+  echo "To add: ${B}$(wc -l <"$new")${R} card(s), $SELL_LEGENDARY_PRICE gems a legendary, $SELL_EPIC_PRICE an epic, listed for $SELL_HOURS hours:"
+  while IFS=$'\t' read -r copy card num rar price last value name; do
+    (( ++n > 25 )) && { echo "  ${DIM}... and $(( $(wc -l <"$new") - 25 )) more${R}"; break; }
     printf '  %-10s %-28s #%-6s %4s gems  %s(worth %s)%s%s\n' "$rar" "${name:0:28}" "$num" "$price" "$DIM" "$value" "$R" "$([[ $last == true ]] && echo " ${YEL}only copy${R}")"
-  done
+  done <"$new"
+  rm -f "$plan" "$plan.listed"
   if (( ! yes )); then
-    [[ -t 0 ]] || { rm -f "$plan"; die "add --yes to list them without a terminal"; }
-    read -r -p "List them? [y/N] > " a
-    [[ $a == [yY]* ]] || { rm -f "$plan"; log "nothing listed"; return 0; }
+    [[ -t 0 ]] || { rm -f "$new"; die "add --yes to queue them without a terminal"; }
+    read -r -p "Queue them? [y/N] > " a
+    [[ $a == [yY]* ]] || { rm -f "$new"; log "nothing queued"; return 0; }
   fi
-  locked sell_list "$plan" "$slots"; rc=$?
-  rm -f "$plan"
-  return $rc
+  cut -f1 "$new" >>"$SELLQ"
+  sort -u -o "$SELLQ" "$SELLQ"
+  rm -f "$new"
+  ok "$(wc -l <"$SELLQ") card(s) in the sell queue"
+  locked sell_refill || return $?
+  if [[ -s $SELLQ ]]; then
+    if systemctl is-active -q "$SERVICE" 2>/dev/null; then
+      log "the service lists the rest as market slots free up, after each pack session (stop with: oshibot sell stop)"
+    else
+      warn "the service is not running: run oshibot sell again to list the rest"
+    fi
+  fi
 }
 
 cmd_pause() {
@@ -2389,7 +2441,7 @@ cmd_help() {
     ${c}oshibot missions${R}              do and claim the missions
     ${c}oshibot routine${R}               run the nightly routine now: games, missions, rewards, recap
     ${c}oshibot friend${R} [username]     list your friends, or pick the one for the message mission
-    ${c}oshibot sell${R} [--yes]          list your epics and legendaries numbered above 100
+    ${c}oshibot sell${R} [--yes|stop]     queue your epics and legendaries numbered above 100 for sale
     ${c}oshibot pause${R} <duration>      take a break: 3d, 12h, 45m
     ${c}oshibot resume${R}                end a break, or restart after a safety stop
     ${c}oshibot logs${R}                  follow what the service is doing
