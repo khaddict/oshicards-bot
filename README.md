@@ -211,6 +211,16 @@ With `CLAIM_MISSIONS=1`, the routine also visits the games, pass, achievements a
 
 Games played without mistakes every day, and rewards claimed within hours, are a stronger automation signal than opening packs. Leave all of this off if you want to stay discreet.
 
+## 💰 Bulk selling
+
+`oshibot sell` lists your epics and legendaries on the market in one go. It never runs by itself.
+
+- It takes every epic and legendary copy numbered above 100 that is not locked and not already on sale, **including the only copy of a card**.
+- Epics go for `SELL_EPIC_PRICE` gems (20 by default), legendaries for `SELL_LEGENDARY_PRICE` (80), for `SELL_HOURS` hours (72).
+- The market holds at most 20 of your listings at once. Legendaries go first, then epics, the least valuable first. Run it again once listings sell or expire to fill the free slots.
+- It shows what it will list, with each card's value, and waits for your yes. `oshibot sell --yes` skips the question.
+- A card whose price falls outside the site's range for it (at least a third of its value) is skipped.
+
 ## 🔔 Discord
 
 Set a webhook with `oshibot webhook <url>` (Discord > channel > Edit > Integrations > Webhooks > New Webhook > Copy Webhook URL), and try it with `oshibot webhook test`.
@@ -241,6 +251,7 @@ Set a webhook with `oshibot webhook <url>` (Discord > channel > Edit > Integrati
 | `oshibot routine` | Run the nightly routine now: games, missions, rewards, recap |
 | `oshibot recap [preview]` | Post the recap now, or print it without posting |
 | `oshibot friend [username]` | List your friends, or pick the one for the message mission |
+| `oshibot sell [--yes]` | List your epics and legendaries numbered above 100 on the market |
 | `oshibot pause <duration>` | Stop playing for a while: `3d`, `12h`, `45m` |
 | `oshibot resume` | Cancel a pause, or restart after a safety stop |
 | `oshibot status` | Account, profile, stock, games, routine, next session, today's pulls |
@@ -263,6 +274,8 @@ Everything lives in the `profile` file next to the script. It is plain Bash vari
 | `CLAIM_MISSIONS` | `0` | Claim finished missions and the other rewards (missions alone are also claimed when `DO_MISSIONS` is set) |
 | `MISSION_FRIEND` | empty | Who gets the message of the friend mission |
 | `AUCTION_MAX_GEMS` | `50` | The most gems a mission bid may engage |
+| `SELL_EPIC_PRICE`, `SELL_LEGENDARY_PRICE` | `20`, `80` | Prices of `oshibot sell`, in gems |
+| `SELL_HOURS` | `72` | How long a listing of `oshibot sell` stays: 1, 6, 24, 48 or 72 hours |
 | `ROUTINE_FROM`, `ROUTINE_TO` | `00:01`, `01:00` | Window of the nightly routine, Paris time |
 | `NOTIFY_RARITIES` | `["legendary","mythic"]` | Rarities posted to Discord as they are pulled |
 | `DAILY_RECAP` | `1` | Post the nightly recap |
