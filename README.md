@@ -218,7 +218,8 @@ Games played without mistakes every day, and rewards claimed within hours, are a
 - It takes every epic and legendary copy numbered above 100 that is not locked and not already on sale, **including the only copy of a card**.
 - Epics go for `SELL_EPIC_PRICE` gems (20 by default), legendaries for `SELL_LEGENDARY_PRICE` (80), for `SELL_HOURS` hours (72).
 - It shows the cards and waits for your yes (`--yes` skips the question).
-- The market holds at most 20 of your listings at once. What fits is listed right away, legendaries first. The command then stays in the terminal, checks every few minutes, and lists the next cards as listings sell, until every card is on the market. Ctrl+C stops it, and the cards already listed stay on the market.
+- The market holds at most 20 of your listings at once. What fits is listed right away, legendaries first.
+- The command then stays in the terminal and checks every few minutes. It lists the next cards as listings sell, and the epics and legendaries you pull meanwhile, whoever opens the packs. It runs until you press Ctrl+C, and the cards already listed stay on the market.
 - A card whose price falls outside the site's range for it (at least a third of its value) is left out.
 
 ## 🔔 Discord
@@ -251,7 +252,7 @@ Set a webhook with `oshibot webhook <url>` (Discord > channel > Edit > Integrati
 | `oshibot routine` | Run the nightly routine now: games, missions, rewards, recap |
 | `oshibot recap [preview]` | Post the recap now, or print it without posting |
 | `oshibot friend [username]` | List your friends, or pick the one for the message mission |
-| `oshibot sell [--yes]` | Sell your epics and legendaries numbered above 100, listing more as market slots free up |
+| `oshibot sell [--yes]` | Sell your epics and legendaries numbered above 100, and the new ones you pull, until Ctrl+C |
 | `oshibot pause <duration>` | Stop playing for a while: `3d`, `12h`, `45m` |
 | `oshibot resume` | Cancel a pause, or restart after a safety stop |
 | `oshibot status` | Account, profile, stock, games, routine, next session, today's pulls |

@@ -1745,25 +1745,24 @@ sell_list() {
   rm -f "$html"
 }
 
-# Lists the copies of queue file $1 that are not on sale yet, as far as the free market slots go.
-# Sold copies leave the queue. Sets SELL_WAITING. 0 = ok, 1 = market unreadable, 2 = dead session, 3 = safety stop
+# Lists every copy oshibot sell may sell, as far as the free market slots go, except the ones
+# the site refused this run (SELL_SKIP). Sets SELL_WAITING. 0 = ok, 1 = unreadable, 2 = dead session, 3 = safety stop
 SELL_WAITING=0
+SELL_SKIP=" "
 sell_refill() {
-  local queue=$1 plan todo rc=0
+  local plan todo rc=0
   plan=$(mktemp); todo=$(mktemp)
   sell_plan "$plan"; rc=$?
   if (( rc != 0 )); then
     rm -f "$plan" "$plan.listed" "$todo"; return "$rc"
   fi
-  awk -F'\t' 'FILENAME == ARGV[1] { q[$1]; next } ($1 in q)' "$queue" "$plan" >"$todo"
+  awk -F'\t' -v skip="$SELL_SKIP" 'index(skip, " " $1 " ") == 0' "$plan" >"$todo"
   SELL_LISTED=0; SELL_DROP=""
   if (( SELL_SLOTS > 0 )) && [[ -s $todo ]]; then
     sell_list "$todo" "$SELL_SLOTS"; rc=$?
   fi
+  SELL_SKIP+="$SELL_DROP"
   SELL_WAITING=$(( $(wc -l <"$todo") - SELL_LISTED - $(wc -w <<<"$SELL_DROP") ))
-  awk -F'\t' -v drop=" $SELL_DROP" 'FILENAME == ARGV[1] { q[$1]; next } ($1 in q) && index(drop, " " $1 " ") == 0 { print $1 }' \
-    "$queue" "$todo" >"$queue.tmp"
-  mv "$queue.tmp" "$queue"
   rm -f "$plan" "$plan.listed" "$todo"
   return "$rc"
 }
@@ -2222,9 +2221,10 @@ cmd_packs() {
   echo "oshibot opens the first of them that is free and available, and never packs that cost gems."
 }
 
-# lists the cards chosen, then stays in the terminal to list the rest as market slots free up
+# Stays in the terminal until Ctrl+C: lists the cards that may go, then the next ones as market
+# slots free up and as new epics and legendaries are pulled
 cmd_sell() {
-  local yes=0 a plan queue n=0 copy card num rar price last value name rc
+  local yes=0 a plan n=0 copy card num rar price last value name rc said=""
   for a in "$@"; do
     case $a in
       -y | --yes) yes=1 ;;
@@ -2233,32 +2233,38 @@ cmd_sell() {
   done
   [[ $SELL_EPIC_PRICE =~ ^[1-9][0-9]*$ && $SELL_LEGENDARY_PRICE =~ ^[1-9][0-9]*$ ]] || die "SELL_EPIC_PRICE and SELL_LEGENDARY_PRICE must be numbers of gems"
   ensure_profile
-  plan=$(mktemp); queue=$(mktemp)
-  trap 'rm -f "$plan" "$plan.listed" "$queue" "$queue.tmp"; echo; log "stopped, the cards already on the market stay there"; fix_owner; exit 0' INT TERM
-  locked sell_plan "$plan" || { rm -f "$plan" "$plan.listed" "$queue"; die "could not read your market and copies"; }
+  plan=$(mktemp)
+  trap 'rm -f "$plan" "$plan.listed"; echo; log "stopped, the cards already on the market stay there"; fix_owner; exit 0' INT TERM
+  locked sell_plan "$plan" || { rm -f "$plan" "$plan.listed"; die "could not read your market and copies"; }
   echo "Market: ${B}$(( SELL_MAX - SELL_SLOTS ))/$SELL_MAX${R} listings in use."
-  if [[ ! -s $plan ]]; then
-    rm -f "$plan" "$plan.listed" "$queue"; log "nothing to sell (epic or legendary numbered above 100, not locked, not on sale)"; return 0
+  echo "Sells every epic and legendary numbered above 100, not locked: $SELL_LEGENDARY_PRICE gems a legendary, $SELL_EPIC_PRICE an epic, for $SELL_HOURS hours."
+  echo "It keeps running and also sells the ones you pull meanwhile. Ctrl+C to stop."
+  if [[ -s $plan ]]; then
+    echo "Right now: ${B}$(wc -l <"$plan")${R} card(s)"
+    while IFS=$'\t' read -r copy card num rar price last value name; do
+      (( ++n > 25 )) && { echo "  ${DIM}... and $(( $(wc -l <"$plan") - 25 )) more${R}"; break; }
+      printf '  %-10s %-28s #%-6s %4s gems  %s(worth %s)%s%s\n' "$rar" "${name:0:28}" "$num" "$price" "$DIM" "$value" "$R" "$([[ $last == true ]] && echo " ${YEL}only copy${R}")"
+    done <"$plan"
+  else
+    echo "Right now: nothing to sell."
   fi
-  echo "To sell: ${B}$(wc -l <"$plan")${R} card(s), $SELL_LEGENDARY_PRICE gems a legendary, $SELL_EPIC_PRICE an epic, listed for $SELL_HOURS hours:"
-  while IFS=$'\t' read -r copy card num rar price last value name; do
-    (( ++n > 25 )) && { echo "  ${DIM}... and $(( $(wc -l <"$plan") - 25 )) more${R}"; break; }
-    printf '  %-10s %-28s #%-6s %4s gems  %s(worth %s)%s%s\n' "$rar" "${name:0:28}" "$num" "$price" "$DIM" "$value" "$R" "$([[ $last == true ]] && echo " ${YEL}only copy${R}")"
-  done <"$plan"
-  cut -f1 "$plan" >"$queue"
   rm -f "$plan" "$plan.listed"
   if (( ! yes )); then
-    [[ -t 0 ]] || { rm -f "$queue"; die "add --yes to sell them without a terminal"; }
-    read -r -p "Sell them? [y/N] > " a
-    [[ $a == [yY]* ]] || { rm -f "$queue"; log "nothing listed"; return 0; }
+    [[ -t 0 ]] || die "add --yes to run it without a terminal"
+    read -r -p "Start? [y/N] > " a
+    [[ $a == [yY]* ]] || { log "nothing listed"; return 0; }
   fi
   while true; do
-    locked sell_refill "$queue"; rc=$?
-    (( rc >= 2 )) && { rm -f "$queue"; return "$rc"; }
-    if (( rc == 0 && SELL_WAITING <= 0 )); then
-      rm -f "$queue"; ok "every card is on the market"; return 0
+    locked sell_refill; rc=$?
+    (( rc >= 2 )) && return "$rc"
+    (( SELL_LISTED > 0 )) && said=""
+    if (( rc == 0 )); then
+      if (( SELL_WAITING > 0 )); then
+        log "$SELL_WAITING card(s) waiting for a free market slot"; said=""
+      elif [[ -z $said ]]; then
+        log "everything is on the market, watching for new epics and legendaries"; said=1
+      fi
     fi
-    log "$SELL_WAITING card(s) waiting for a free market slot, next check in a few minutes (Ctrl+C to stop)"
     idle "$(rand 180 420)"
   done
 }
