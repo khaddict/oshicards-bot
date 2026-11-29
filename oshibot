@@ -2206,8 +2206,11 @@ cmd_sell() {
   [[ $slots =~ ^-?[0-9]+$ ]] || { rm -f "$plan"; die "could not read your market and copies"; }
   total=$(wc -l <"$plan")
   echo "Market: ${B}$(( max - slots ))/$max${R} listings in use. Copies that can go: ${B}$total${R} (epic and legendary, numbered above 100, not locked, not on sale)."
-  if (( slots <= 0 || total == 0 )); then
-    rm -f "$plan"; log "nothing to list now"; return 0
+  if (( total == 0 )); then
+    rm -f "$plan"; log "nothing to list"; return 0
+  fi
+  if (( slots <= 0 )); then
+    rm -f "$plan"; log "the market is full: run it again once some listings sell or expire"; return 0
   fi
   (( slots > total )) && slots=$total
   echo "Listing ${B}$slots${R} of them for $SELL_HOURS hours:"
