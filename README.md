@@ -207,7 +207,7 @@ At the end of the routine, `oshibot` looks at the missions still open. Those it 
 
 ### Rewards
 
-With `CLAIM_MISSIONS=1`, the routine also visits the games, pass, achievements and "my anime" pages, and claims what is waiting there: the weekly boss reward (100 gems per defeated boss), season pass tiers including the bonus ones after tier 30, unlocked achievements and completed anime.
+With `CLAIM_MISSIONS=1`, the routine also visits the games, pass, achievements and "my anime" pages, and claims what is waiting there: the weekly boss reward (100 gems per defeated boss), season pass tiers including the bonus ones after tier 30, unlocked achievements, completed anime, and the advent calendar boxes during the Christmas event (today's box, plus the earlier ones you missed while the site still offers them).
 
 Games played without mistakes every day, and rewards claimed within hours, are a stronger automation signal than opening packs. Leave all of this off if you want to stay discreet.
 

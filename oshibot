@@ -1633,7 +1633,41 @@ claim_on_page() {
   return 0
 }
 
-# claims the rewards waiting outside missions: weekly boss, season pass, achievements, completed anime.
+# Opens the advent calendar boxes not opened yet: today's, and the earlier ones the site still offers.
+# 0 = ok, 3 = safety stop
+claim_advent() {
+  local path="/$LOCALE/advent" html st d e g b m n=0 gems=0 bonus=0 myth=0
+  visit_page "$path"; html=$PAGE_HTML
+  case $PAGE_CODE in
+    200) ;;
+    403 | 429) rm -f "$html"; halt "the advent page answered HTTP $PAGE_CODE, the site may be blocking this tool"; return 3 ;;
+    *) rm -f "$html"; return 0 ;;
+  esac
+  st=$(page_stream "$html" | grep -oP '\{"days":\d+,"open":(true|false),.*?"complete":(true|false)\}' | head -1)
+  if [[ $(jq -r '.open and (.complete | not)' <<<"$st" 2>/dev/null) != true ]]; then
+    rm -f "$html"; return 0
+  fi
+  for d in $(jq -r '[range(1; .today + 1)] - [.opened[].day] | .[]' <<<"$st"); do
+    idle "$(rand 2 6)"
+    if ! call_action adventClaimAction "$path" "[$d]" "$html"; then
+      [[ $ACT_STATUS == 403 || $ACT_STATUS == 429 ]] && { rm -f "$html"; halt "the advent calendar answered HTTP $ACT_STATUS"; return 3; }
+      warn "advent day $d: claim refused (HTTP $ACT_STATUS)"; continue
+    fi
+    e=$(jq -r '.error // empty' <<<"$ACT_BODY" 2>/dev/null)
+    [[ -n $e ]] && { warn "advent day $d: $e"; continue; }
+    g=$(jq -r '.gems // 0' <<<"$ACT_BODY"); b=$(jq -r '.bonus // 0' <<<"$ACT_BODY"); m=$(jq -r '[.rewards[]?.mythic // 0] | add // 0' <<<"$ACT_BODY")
+    [[ $g =~ ^[0-9]+$ ]] || g=0; [[ $b =~ ^[0-9]+$ ]] || b=0; [[ $m =~ ^[0-9]+$ ]] || m=0
+    ok "advent day $d: +$g gems$( ((b > 0)) && echo ", +$b bonus booster(s)")$( ((m > 0)) && echo ", a mythic card")"
+    log "advent day $d reward: $(jq -c '.rewards // empty' <<<"$ACT_BODY" | cut -c1-300)"
+    n=$((n + 1)); gems=$((gems + g)); bonus=$((bonus + b)); myth=$((myth + m))
+  done
+  rm -f "$html"
+  (( bonus > 0 )) && state_set BONUS $(( $(state_get BONUS 0) + bonus ))
+  (( n > 0 )) && REWARDS_SUMMARY+="${REWARDS_SUMMARY:+; }advent calendar ($n box(es)): +$gems gems$( ((bonus > 0)) && echo ", +$bonus bonus booster(s)")$( ((myth > 0)) && echo ", a mythic card")"
+  return 0
+}
+
+# claims the rewards waiting outside missions: weekly boss, season pass, achievements, completed anime, advent calendar.
 # Once a day. 0 = ok, 2 = dead session, 3 = safety stop
 claim_rewards() {
   local rc
@@ -1651,6 +1685,8 @@ claim_rewards() {
   claim_on_page "/$LOCALE/achievements" '"claimable":true' claimAchievementsAction '[]' "achievements" || return 3
   sleep "$(rand 3 10)"
   claim_on_page "/$LOCALE/collection/anime" '"franchiseId":null,"count":[1-9]' claimAnimeAction '[null]' "completed anime" || return 3
+  sleep "$(rand 3 10)"
+  claim_advent || return 3
   state_set REWARDS_DAY "$(paris_day)"
   [[ -n $REWARDS_SUMMARY ]] && digest_add rewards "$REWARDS_SUMMARY"
   return 0
