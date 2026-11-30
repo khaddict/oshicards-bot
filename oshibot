@@ -216,7 +216,8 @@ AUCTION_MAX_GEMS=$AUCTION_MAX_GEMS
 SELL_EPIC_PRICE=$SELL_EPIC_PRICE
 SELL_LEGENDARY_PRICE=$SELL_LEGENDARY_PRICE
 SELL_HOURS=$SELL_HOURS
-# nightly routine: fuse common, uncommon and rare duplicates up to epics (1 = on), then run oshibot sell for this many minutes (0 = off)
+# nightly routine: fuse common, uncommon and rare duplicates up to epics (1 = on), then list the epics and legendaries,
+# waiting at most this many minutes for free market slots (0 = no selling)
 FUSE_DUPLICATES=$FUSE_DUPLICATES
 ROUTINE_SELL_MINUTES=$ROUTINE_SELL_MINUTES
 CURL_BIN=$CURL_BIN
@@ -2075,8 +2076,8 @@ cmd_run() {
           locked_session "$(max_packs)"; rc=$?
         fi
         if (( rc == 0 && ROUTINE_SELL_MINUTES > 0 )); then
-          log "selling epics and legendaries for $ROUTINE_SELL_MINUTES min"
-          sell_watch $(( ROUTINE_SELL_MINUTES * 60 )); rc=$?
+          log "selling epics and legendaries, $ROUTINE_SELL_MINUTES min at most"
+          sell_watch $(( ROUTINE_SELL_MINUTES * 60 )) once; rc=$?
         fi
         loop_stop "$rc"
         continue
@@ -2355,14 +2356,17 @@ cmd_sell() {
 }
 
 # lists what oshibot sell may sell, again every few minutes, for $1 seconds (0 = until Ctrl+C).
-# 0 = ok, 2 = dead session, 3 = safety stop
+# $2 = once: stop as soon as everything is listed. 0 = ok, 2 = dead session, 3 = safety stop
 sell_watch() {
-  local end=0 rc said="" wait
+  local end=0 rc said="" wait once=${2:-}
   (( $1 > 0 )) && end=$(( $(now) + $1 ))
   while true; do
     locked sell_refill; rc=$?
     (( rc >= 2 )) && return "$rc"
     (( SELL_LISTED > 0 )) && said=""
+    if [[ -n $once ]] && (( rc == 0 && SELL_WAITING <= 0 )); then
+      log "every card is on the market"; return 0
+    fi
     if (( rc == 0 )); then
       if (( SELL_WAITING > 0 )); then
         log "$SELL_WAITING card(s) waiting for a free market slot"; said=""

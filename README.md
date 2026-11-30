@@ -217,7 +217,7 @@ The site fuses 5 duplicates of a rarity into 1 random card of the rarity above. 
 
 The site itself keeps your best copy of each card in each Gen, your N°1–100, and the copies on sale or in a trade.
 
-With `FUSE_DUPLICATES=1`, the nightly routine fuses after the missions, so the missions that need commons or uncommons get theirs first. With `ROUTINE_SELL_MINUTES=30`, the routine then runs `oshibot sell` for 30 minutes after its pack session, which lists the epics the fusion just made.
+With `FUSE_DUPLICATES=1`, the nightly routine fuses after the missions, so the missions that need commons or uncommons get theirs first. With `ROUTINE_SELL_MINUTES=30`, the routine then lists every epic and legendary `oshibot sell` would, after its pack session: the day's pulls and the epics the fusion just made. It stops once they are all on the market, or after 30 minutes when it has to wait for free market slots.
 
 ## 💰 Bulk selling
 
@@ -287,7 +287,7 @@ Everything lives in the `profile` file next to the script. It is plain Bash vari
 | `SELL_EPIC_PRICE`, `SELL_LEGENDARY_PRICE` | `20`, `80` | Prices of `oshibot sell`, in gems |
 | `SELL_HOURS` | `72` | How long a listing of `oshibot sell` stays: 1, 6, 24, 48 or 72 hours |
 | `FUSE_DUPLICATES` | `0` | `1` = the nightly routine fuses duplicates up to epics |
-| `ROUTINE_SELL_MINUTES` | `0` | Minutes of `oshibot sell` at the end of the nightly routine |
+| `ROUTINE_SELL_MINUTES` | `0` | The nightly routine lists your epics and legendaries, waiting at most this many minutes for free market slots (`0` = no selling) |
 | `ROUTINE_FROM`, `ROUTINE_TO` | `00:01`, `01:00` | Window of the nightly routine, Paris time |
 | `NOTIFY_RARITIES` | `["legendary","mythic"]` | Rarities posted to Discord as they are pulled |
 | `DAILY_RECAP` | `1` | Post the nightly recap |
