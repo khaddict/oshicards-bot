@@ -229,6 +229,7 @@ With `FUSE_DUPLICATES=1`, the nightly routine fuses after the missions, so the m
 - The market holds at most 20 of your listings at once. What fits is listed right away, legendaries first.
 - The command then stays in the terminal and checks every few minutes. It lists the next cards as listings sell, and the epics and legendaries you pull meanwhile, whoever opens the packs. It runs until you press Ctrl+C, and the cards already listed stay on the market.
 - A card whose price falls outside the site's range for it (at least a third of its value) is left out.
+- When a player's buy order for a copy pays at least your price, the copy is sold to that order instead: at once, often for more, and without using a market slot.
 
 ## 🔔 Discord
 
@@ -237,7 +238,7 @@ Set a webhook with `oshibot webhook <url>` (Discord > channel > Edit > Integrati
 | Message | When |
 |---|---|
 | A card with its art | as soon as it is pulled, for the rarities in `NOTIFY_RARITIES` (legendary and mythic by default) |
-| 🌙 Daily recap | after the nightly routine: yesterday's packs and rarities, mythic pulls, mini-game results, missions done and claimed, rewards, fusions, login streak |
+| 🌙 Daily recap | after the nightly routine: yesterday's packs and rarities, mythic pulls, mini-game results, missions done and claimed, rewards, fusions, market sales and gems earned, login streak |
 | ⚠️ Missions to check | after the routine, only when a mission needs you |
 | "Who is it?" needs you | when the quiz picture matches no card clearly enough |
 | Stopped, session lost | when the tool stops itself |

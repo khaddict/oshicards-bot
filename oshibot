@@ -1791,13 +1791,15 @@ sell_plan() {
   done
 }
 
-# Lists the first $2 copies of plan file $1. Sets SELL_LISTED, and SELL_DROP to the copies the
+# Sells the copies of plan file $1: to a buy order when one pays at least the price, else listed
+# while there are free slots ($2). Sets SELL_LISTED, SELL_ORDERS, and SELL_DROP to the copies the
 # site will never take. 0 = ok, 1 = market unreachable, 2 = dead session, 3 = safety stop
 SELL_LISTED=0
+SELL_ORDERS=0
 SELL_DROP=""
 sell_list() {
-  local plan=$1 slots=$2 path="/$LOCALE/market?tab=sell" html copy card num rar price last value name lo hi hours e rc
-  SELL_LISTED=0; SELL_DROP=""
+  local plan=$1 slots=$2 path="/$LOCALE/market?tab=sell" html copy card num rar price last value name lo hi hours e rc order got
+  SELL_LISTED=0; SELL_ORDERS=0; SELL_DROP=""
   load_browser
   ensure_session; rc=$?
   (( rc == 2 )) && return 2
@@ -1808,6 +1810,24 @@ sell_list() {
     *) rm -f "$html"; err "market page unreachable ($PAGE_CODE)"; return 1 ;;
   esac
   while IFS=$'\t' read -r copy card num rar price last value name; do
+    order=""
+    sb_rpc best_buy_order "$(jq -nc --argjson c "$copy" '{p_copy_id: $c}')" &&
+      order=$(jq -c --argjson p "$price" --argjson c "$copy" 'select(type == "object" and .id and (.mine | not) and .price >= $p)
+        | {id, price, gets, last: ((.fits // [] | map(select(.id == $c)) | first | .last) // true)}' <<<"$HTTP_BODY" 2>/dev/null)
+    if [[ -n $order ]]; then
+      idle "$(rand 3 8)"
+      if call_action sellToBuyOrderAction "$path" "$(jq -c --argjson c "$copy" '[.id, $c, .last]' <<<"$order")" "$html" &&
+          [[ -z $(jq -r '.error // empty' <<<"$ACT_BODY" 2>/dev/null) ]]; then
+        got=$(jq -r --argjson o "$order" '.received // $o.gets' <<<"$ACT_BODY")
+        SELL_ORDERS=$((SELL_ORDERS + 1))
+        ok "$rar $name #$num sold to a buy order for $(jq -r .price <<<"$order") gems (+$got)"
+        digest_add order "$name #$num +$got"
+        continue
+      fi
+      [[ $ACT_STATUS == 403 || $ACT_STATUS == 429 ]] && { rm -f "$html"; halt "a buy order sale answered HTTP $ACT_STATUS"; return 3; }
+      warn "$name #$num: buy order sale refused ($(jq -r '.error // empty' <<<"$ACT_BODY" 2>/dev/null)), listing it instead"
+    fi
+    (( SELL_LISTED < slots )) || continue
     sb_rpc market_card_summary "$(jq -nc --argjson c "$card" '{p_card_id: $c}')" || { warn "$name #$num: price limits unreadable, skipped"; continue; }
     # the site's own bounds: at least a third of the copy's value, at most a multiple of it
     read -r lo hi hours < <(jq -r --argjson v "$value" --argjson h "$SELL_HOURS" '[
@@ -1828,7 +1848,6 @@ sell_list() {
     if [[ -n $e ]]; then warn "$name #$num: $e, left out"; SELL_DROP+="$copy "; continue; fi
     SELL_LISTED=$((SELL_LISTED + 1))
     ok "$rar $name #$num listed for $price gems ($SELL_LISTED/$slots)"
-    (( SELL_LISTED >= slots )) && break
   done <"$plan"
   rm -f "$html"
 }
@@ -1845,12 +1864,12 @@ sell_refill() {
     rm -f "$plan" "$plan.listed" "$todo"; return "$rc"
   fi
   awk -F'\t' -v skip="$SELL_SKIP" 'index(skip, " " $1 " ") == 0' "$plan" >"$todo"
-  SELL_LISTED=0; SELL_DROP=""
-  if (( SELL_SLOTS > 0 )) && [[ -s $todo ]]; then
+  SELL_LISTED=0; SELL_ORDERS=0; SELL_DROP=""
+  if [[ -s $todo ]]; then
     sell_list "$todo" "$SELL_SLOTS"; rc=$?
   fi
   SELL_SKIP+="$SELL_DROP"
-  SELL_WAITING=$(( $(wc -l <"$todo") - SELL_LISTED - $(wc -w <<<"$SELL_DROP") ))
+  SELL_WAITING=$(( $(wc -l <"$todo") - SELL_LISTED - SELL_ORDERS - $(wc -w <<<"$SELL_DROP") ))
   rm -f "$plan" "$plan.listed" "$todo"
   return "$rc"
 }
@@ -1919,9 +1938,24 @@ pause_until() {
   echo "${p:-0}"
 }
 
+# "N sold, +G gems" for Paris day $1: market sales (the site keeps the last 50) and buy order sales
+market_line() {
+  local start end n=0 g=0 on og
+  start=$(TZ=Europe/Paris date -d "$1 00:00" +%s); end=$(TZ=Europe/Paris date -d "$1 + 1 day 00:00" +%s)
+  load_browser
+  if ensure_session >/dev/null 2>&1 && sb_rpc market_my_activity '{}'; then
+    read -r n g < <(jq -r --argjson s "$start" --argjson e "$end" '[.sales[]? | select(.status == "sold" and .closed_at)
+      | select((.closed_at | sub("\\.[0-9]+"; "") | sub("[+]00:00$"; "Z") | fromdateiso8601) as $t | $t >= $s and $t < $e)]
+      | "\(length) \(map(.received // 0) | add // 0)"' <<<"$HTTP_BODY" 2>/dev/null)
+  fi
+  read -r on og < <(awk -F'\t' -v d="$1" '$1 == d && $2 == "order" { n++; if (match($3, /\+[0-9]+$/)) g += substr($3, RSTART + 1) } END { print n + 0, g + 0 }' "$DIGEST" 2>/dev/null)
+  n=$(( ${n:-0} + ${on:-0} )); g=$(( ${g:-0} + ${og:-0} ))
+  (( n > 0 )) && echo "$n card(s) sold, +$g gems$( ((${on:-0} > 0)) && echo " ($on to buy orders)")"
+}
+
 # the daily recap, as one Discord embed: yesterday's packs, today's games, missions and rewards
 recap_payload() {
-  local d=$1 games="" g r mythics="" missions="" claimed="" rewards="" fused="" img="" streak
+  local d=$1 games="" g r mythics="" missions="" claimed="" rewards="" fused="" img="" streak market
   load_stats
   for g in $PLAY_GAMES; do
     [[ $(state_get "GAME_${g}_DAY" "") == "$(paris_day)" ]] || continue
@@ -1940,10 +1974,11 @@ recap_payload() {
     fused=$(awk -F'\t' '$2 == "fused" { print "• " $3 }' "$DIGEST")
   fi
   streak=$(state_get LOGIN_DAY "")
+  market=$(market_line "$d")
   jq -nc --arg day "$(date -d "$d" '+%A %d %B')" --arg packs "${S_PACKS[$d]:-0}" \
     --arg rare "${S_RARE[$d]:-0}" --arg epic "${S_EPIC[$d]:-0}" --arg leg "${S_LEG[$d]:-0}" --arg myth "${S_MYTH[$d]:-0}" \
     --arg mythics "$mythics" --arg games "${games%$'\n'}" --arg missions "$missions" --arg claimed "$claimed" \
-    --arg rewards "$rewards" --arg fused "$fused" --arg img "$img" --arg streak "$streak" --arg preset "$PRESET" --arg stock "$(max_packs)" '
+    --arg rewards "$rewards" --arg fused "$fused" --arg market "$market" --arg img "$img" --arg streak "$streak" --arg preset "$PRESET" --arg stock "$(max_packs)" '
     def field(n; v): if v == "" then empty else {name: n, value: (v | .[:1000]), inline: false} end;
     {username: "oshibot", embeds: [{
       title: ("🌙 Daily recap · " + $day),
@@ -1957,6 +1992,7 @@ recap_payload() {
         field("📬 Missions claimed"; $claimed),
         field("🎁 Rewards"; $rewards),
         field("⚗️ Fusion"; $fused),
+        field("💰 Market"; $market),
         (if $streak == "" then empty else {name: "📅 Login streak", value: ("Day " + $streak), inline: true} end),
         {name: "📦 Free stock", value: ("Up to " + $stock), inline: true}
       ],
@@ -2363,7 +2399,7 @@ sell_watch() {
   while true; do
     locked sell_refill; rc=$?
     (( rc >= 2 )) && return "$rc"
-    (( SELL_LISTED > 0 )) && said=""
+    (( SELL_LISTED + SELL_ORDERS > 0 )) && said=""
     if [[ -n $once ]] && (( rc == 0 && SELL_WAITING <= 0 )); then
       log "every card is on the market"; return 0
     fi
