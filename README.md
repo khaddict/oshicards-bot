@@ -211,6 +211,14 @@ With `CLAIM_MISSIONS=1`, the routine also visits the games, pass, achievements a
 
 Games played without mistakes every day, and rewards claimed within hours, are a stronger automation signal than opening packs. Leave all of this off if you want to stay discreet.
 
+## ⚗️ Fusion
+
+The site fuses 5 duplicates of a rarity into 1 random card of the rarity above. `oshibot fuse` does it for every common, uncommon and rare duplicate, in that order, so the uncommons won from commons are fused right after, and so on up to epics. Epics are never fused into legendaries.
+
+The site itself keeps your best copy of each card in each Gen, your N°1–100, and the copies on sale or in a trade.
+
+With `FUSE_DUPLICATES=1`, the nightly routine fuses after the missions, so the missions that need commons or uncommons get theirs first. With `ROUTINE_SELL_MINUTES=30`, the routine then runs `oshibot sell` for 30 minutes after its pack session, which lists the epics the fusion just made.
+
 ## 💰 Bulk selling
 
 `oshibot sell` puts your epics and legendaries up for sale. It only runs when you start it, in your terminal.
@@ -229,7 +237,7 @@ Set a webhook with `oshibot webhook <url>` (Discord > channel > Edit > Integrati
 | Message | When |
 |---|---|
 | A card with its art | as soon as it is pulled, for the rarities in `NOTIFY_RARITIES` (legendary and mythic by default) |
-| 🌙 Daily recap | after the nightly routine: yesterday's packs and rarities, mythic pulls, mini-game results, missions done and claimed, rewards, login streak |
+| 🌙 Daily recap | after the nightly routine: yesterday's packs and rarities, mythic pulls, mini-game results, missions done and claimed, rewards, fusions, login streak |
 | ⚠️ Missions to check | after the routine, only when a mission needs you |
 | "Who is it?" needs you | when the quiz picture matches no card clearly enough |
 | Stopped, session lost | when the tool stops itself |
@@ -253,6 +261,7 @@ Set a webhook with `oshibot webhook <url>` (Discord > channel > Edit > Integrati
 | `oshibot recap [preview]` | Post the recap now, or print it without posting |
 | `oshibot friend [username]` | List your friends, or pick the one for the message mission |
 | `oshibot sell [--yes]` | Sell your epics and legendaries numbered above 100, and the new ones you pull, until Ctrl+C |
+| `oshibot fuse` | Fuse common, uncommon and rare duplicates up to epics |
 | `oshibot pause <duration>` | Stop playing for a while: `3d`, `12h`, `45m` |
 | `oshibot resume` | Cancel a pause, or restart after a safety stop |
 | `oshibot status` | Account, profile, stock, games, routine, next session, today's pulls |
@@ -277,6 +286,8 @@ Everything lives in the `profile` file next to the script. It is plain Bash vari
 | `AUCTION_MAX_GEMS` | `50` | The most gems a mission bid may engage |
 | `SELL_EPIC_PRICE`, `SELL_LEGENDARY_PRICE` | `20`, `80` | Prices of `oshibot sell`, in gems |
 | `SELL_HOURS` | `72` | How long a listing of `oshibot sell` stays: 1, 6, 24, 48 or 72 hours |
+| `FUSE_DUPLICATES` | `0` | `1` = the nightly routine fuses duplicates up to epics |
+| `ROUTINE_SELL_MINUTES` | `0` | Minutes of `oshibot sell` at the end of the nightly routine |
 | `ROUTINE_FROM`, `ROUTINE_TO` | `00:01`, `01:00` | Window of the nightly routine, Paris time |
 | `NOTIFY_RARITIES` | `["legendary","mythic"]` | Rarities posted to Discord as they are pulled |
 | `DAILY_RECAP` | `1` | Post the nightly recap |

@@ -51,6 +51,8 @@ AUCTION_MAX_GEMS=50
 SELL_EPIC_PRICE=20
 SELL_LEGENDARY_PRICE=80
 SELL_HOURS=72
+FUSE_DUPLICATES=0
+ROUTINE_SELL_MINUTES=0
 GAP_MIN=90; GAP_MAX=180
 SKIP_CHANCE=10; SKIP_EXTRA_MIN=45; SKIP_EXTRA_MAX=90
 LIGHT_DAY_CHANCE=10; PARTIAL_CHANCE=10
@@ -214,6 +216,9 @@ AUCTION_MAX_GEMS=$AUCTION_MAX_GEMS
 SELL_EPIC_PRICE=$SELL_EPIC_PRICE
 SELL_LEGENDARY_PRICE=$SELL_LEGENDARY_PRICE
 SELL_HOURS=$SELL_HOURS
+# nightly routine: fuse common, uncommon and rare duplicates up to epics (1 = on), then run oshibot sell for this many minutes (0 = off)
+FUSE_DUPLICATES=$FUSE_DUPLICATES
+ROUTINE_SELL_MINUTES=$ROUTINE_SELL_MINUTES
 CURL_BIN=$CURL_BIN
 EOF
 }
@@ -1695,6 +1700,52 @@ claim_rewards() {
 missions_on() { (( CLAIM_MISSIONS )) || [[ -n $DO_MISSIONS ]]; }
 missions_due() { missions_on && (( $(now) >= $(state_get MISSIONS_NEXT 0) )); }
 
+# ---------- fusion ----------
+
+# Fuses duplicates 5 by 5 into a random card of the rarity above: commons, then uncommons, then rares,
+# so each step feeds the next one. Never epics. The site keeps your best copy of each card and
+# your N°1-100. 0 = ok, 2 = dead session, 3 = safety stop
+FUSE_SUMMARY=""
+fuse_up() {
+  local path="/$LOCALE/exchange" html r n y e got rc
+  FUSE_SUMMARY=""
+  [[ -f $HALT ]] && { err "stopped earlier: $(<"$HALT") (run: ${B}oshibot resume${R})"; return 3; }
+  load_browser
+  ensure_session; rc=$?
+  (( rc == 2 )) && return 2
+  (( rc == 1 )) && return 0
+  for r in common uncommon rare; do
+    while true; do
+      visit_page "$path"; html=$PAGE_HTML
+      case $PAGE_CODE in
+        200) ;;
+        403 | 429) rm -f "$html"; halt "the exchange page answered HTTP $PAGE_CODE, the site may be blocking this tool"; return 3 ;;
+        *) rm -f "$html"; warn "fusion: exchange page unreachable ($PAGE_CODE)"; return 0 ;;
+      esac
+      n=$(page_stream "$html" | grep -oP '"candidates":\K\{.*?\}(?=,"cardBack")' | head -1 |
+        jq -r --arg r "$r" '[(.[$r] // [])[].copies[] | select(.print_no > 100)] | length' 2>/dev/null)
+      y=$(( ${n:-0} / 5 )); (( y > 50 )) && y=50
+      (( y >= 1 )) || { rm -f "$html"; break; }
+      idle "$(rand 3 8)"
+      if ! call_action exchangeAllAction "$path" "$(jq -nc --arg r "$r" --argjson y "$y" '[$r, $y]')" "$html"; then
+        rm -f "$html"
+        [[ $ACT_STATUS == 403 || $ACT_STATUS == 429 ]] && { halt "a fusion answered HTTP $ACT_STATUS"; return 3; }
+        warn "fusion of $r duplicates refused (HTTP $ACT_STATUS)"; break
+      fi
+      rm -f "$html"
+      e=$(jq -r '.error // empty' <<<"$ACT_BODY" 2>/dev/null)
+      [[ -n $e ]] && { warn "fusion of $r duplicates: $e"; break; }
+      got=$(jq -r '[.cards[]?.rarity] | group_by(.) | map("\(length) \(.[0])") | join(", ")' <<<"$ACT_BODY")
+      ok "fused $(jq -r --argjson y "$y" '.given // ($y * 5)' <<<"$ACT_BODY") $r duplicates into ${got:-new cards}"
+      FUSE_SUMMARY+="${FUSE_SUMMARY:+, }$(jq -r --argjson y "$y" '.given // ($y * 5)' <<<"$ACT_BODY") $r → ${got:-?}"
+      idle "$(rand 5 15)"
+    done
+  done
+  [[ -n $FUSE_SUMMARY ]] && digest_add fused "$FUSE_SUMMARY"
+  [[ -n $FUSE_SUMMARY ]] || log "fusion: no 5 duplicates of the same rarity to fuse"
+  return 0
+}
+
 # ---------- bulk selling ----------
 
 # every copy of rarity $1, locked and listed ones included, as one JSON array
@@ -1869,7 +1920,7 @@ pause_until() {
 
 # the daily recap, as one Discord embed: yesterday's packs, today's games, missions and rewards
 recap_payload() {
-  local d=$1 games="" g r mythics="" missions="" claimed="" rewards="" img="" streak
+  local d=$1 games="" g r mythics="" missions="" claimed="" rewards="" fused="" img="" streak
   load_stats
   for g in $PLAY_GAMES; do
     [[ $(state_get "GAME_${g}_DAY" "") == "$(paris_day)" ]] || continue
@@ -1885,12 +1936,13 @@ recap_payload() {
     missions=$(awk -F'\t' '$2 == "missions" { print "• " $3 }' "$DIGEST")
     claimed=$(awk -F'\t' '$2 == "claimed" { print "• " $3 }' "$DIGEST")
     rewards=$(awk -F'\t' '$2 == "rewards" { print "• " $3 }' "$DIGEST")
+    fused=$(awk -F'\t' '$2 == "fused" { print "• " $3 }' "$DIGEST")
   fi
   streak=$(state_get LOGIN_DAY "")
   jq -nc --arg day "$(date -d "$d" '+%A %d %B')" --arg packs "${S_PACKS[$d]:-0}" \
     --arg rare "${S_RARE[$d]:-0}" --arg epic "${S_EPIC[$d]:-0}" --arg leg "${S_LEG[$d]:-0}" --arg myth "${S_MYTH[$d]:-0}" \
     --arg mythics "$mythics" --arg games "${games%$'\n'}" --arg missions "$missions" --arg claimed "$claimed" \
-    --arg rewards "$rewards" --arg img "$img" --arg streak "$streak" --arg preset "$PRESET" --arg stock "$(max_packs)" '
+    --arg rewards "$rewards" --arg fused "$fused" --arg img "$img" --arg streak "$streak" --arg preset "$PRESET" --arg stock "$(max_packs)" '
     def field(n; v): if v == "" then empty else {name: n, value: (v | .[:1000]), inline: false} end;
     {username: "oshibot", embeds: [{
       title: ("🌙 Daily recap · " + $day),
@@ -1903,6 +1955,7 @@ recap_payload() {
         field("✅ Missions done"; $missions),
         field("📬 Missions claimed"; $claimed),
         field("🎁 Rewards"; $rewards),
+        field("⚗️ Fusion"; $fused),
         (if $streak == "" then empty else {name: "📅 Login streak", value: ("Day " + $streak), inline: true} end),
         {name: "📦 Free stock", value: ("Up to " + $stock), inline: true}
       ],
@@ -1952,6 +2005,10 @@ daily_routine() {
     claim_missions; rc=$?
   fi
   ROUTINE_RUN=0
+  if (( rc < 2 && FUSE_DUPLICATES )); then
+    sleep "$(rand 5 20)"
+    fuse_up; rc=$?
+  fi
   (( rc >= 2 )) && return $rc
   state_set ROUTINE_DONE "$(paris_day)"
   send_recap
@@ -2016,6 +2073,10 @@ cmd_run() {
         if (( rc == 0 )); then
           sleep "$(rand 20 90)"
           locked_session "$(max_packs)"; rc=$?
+        fi
+        if (( rc == 0 && ROUTINE_SELL_MINUTES > 0 )); then
+          log "selling epics and legendaries for $ROUTINE_SELL_MINUTES min"
+          sell_watch $(( ROUTINE_SELL_MINUTES * 60 )); rc=$?
         fi
         loop_stop "$rc"
         continue
@@ -2260,7 +2321,7 @@ cmd_packs() {
 # Stays in the terminal until Ctrl+C: lists the cards that may go, then the next ones as market
 # slots free up and as new epics and legendaries are pulled
 cmd_sell() {
-  local yes=0 a plan n=0 copy card num rar price last value name rc said=""
+  local yes=0 a plan n=0 copy card num rar price last value name
   for a in "$@"; do
     case $a in
       -y | --yes) yes=1 ;;
@@ -2290,6 +2351,14 @@ cmd_sell() {
     read -r -p "Start? [y/N] > " a
     [[ $a == [yY]* ]] || { log "nothing listed"; return 0; }
   fi
+  sell_watch 0
+}
+
+# lists what oshibot sell may sell, again every few minutes, for $1 seconds (0 = until Ctrl+C).
+# 0 = ok, 2 = dead session, 3 = safety stop
+sell_watch() {
+  local end=0 rc said="" wait
+  (( $1 > 0 )) && end=$(( $(now) + $1 ))
   while true; do
     locked sell_refill; rc=$?
     (( rc >= 2 )) && return "$rc"
@@ -2301,7 +2370,11 @@ cmd_sell() {
         log "everything is on the market, watching for new epics and legendaries"; said=1
       fi
     fi
-    idle "$(rand 180 420)"
+    wait=$(rand 180 420)
+    if (( end > 0 && $(now) + wait > end )); then
+      log "selling time over"; return 0
+    fi
+    idle "$wait"
   done
 }
 
@@ -2468,6 +2541,7 @@ cmd_help() {
     ${c}oshibot routine${R}               run the nightly routine now: games, missions, rewards, recap
     ${c}oshibot friend${R} [username]     list your friends, or pick the one for the message mission
     ${c}oshibot sell${R} [--yes]          sell your epics and legendaries numbered above 100
+    ${c}oshibot fuse${R}                  fuse common, uncommon and rare duplicates up to epics
     ${c}oshibot pause${R} <duration>      take a break: 3d, 12h, 45m
     ${c}oshibot resume${R}                end a break, or restart after a safety stop
     ${c}oshibot logs${R}                  follow what the service is doing
@@ -2500,6 +2574,7 @@ main() {
     packs) cmd_packs ;;
     friend) cmd_friend "$@" ;;
     sell) cmd_sell "$@" ;;
+    fuse) ensure_profile; locked fuse_up ;;
     games) ensure_profile; locked play_games "$@" ;;
     missions) ensure_profile; locked claim_missions ;;
     routine) ensure_profile; locked daily_routine ;;
