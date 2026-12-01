@@ -45,8 +45,9 @@
 - 🎮 **Four play styles.** `chill`, `regular`, `grinder` or `nonstop`, depending on how many packs you want and how much you want to stand out.
 - 🪪 **Looks like your browser.** Copies your user agent and language, loads the pages before acting, keeps the site's device cookies and sends the same presence heartbeat as the web app.
 - 🔄 **Self-renewing session.** Paste your cookie once. The access token is renewed automatically from then on.
-- 🌙 **Nightly routine (opt-in).** Between 00:01 and 01:00, plays four mini-games, does and claims the daily and weekly missions, claims the other rewards, then posts a recap.
-- 🔔 **Quiet Discord.** Rare pulls with the card art, alerts when the tool stops or needs you, and one recap a night. Nothing else.
+- 🌙 **Nightly routine (opt-in).** Between 00:01 and 01:00, plays four mini-games, does and claims the daily and weekly missions, claims the other rewards (advent calendar included), fuses duplicates up to epics, lists the day's epics and legendaries, then posts a recap.
+- 💰 **Selling.** `oshibot sell` lists your epics and legendaries numbered above 100 at fixed prices, refills the market as cards sell, and takes a player's buy order when it pays more. `oshibot fuse` turns common, uncommon and rare duplicates into epics.
+- 🔔 **Quiet Discord.** Mythic pulls with the card art, alerts when the tool stops or needs you, and one recap a night. With a Discord bot, react 🔨 to auction a mythic, answer the quiz with 1️⃣ or 2️⃣, and keep a live status message.
 - 🛑 **Safety stop.** If the site answers anything unexpected, the tool stops and alerts you instead of insisting.
 
 ## 📋 Requirements
@@ -70,7 +71,7 @@ Each step also exists on its own:
 ```bash
 ./oshibot cookie                 # connect your account
 ./oshibot profile grinder        # pick a play style
-./oshibot webhook <discord-url>  # optional
+./oshibot webhook <discord-url>  # optional, or: ./oshibot bot <token> <channel id>
 ./oshibot open                   # play one session now to check it works
 sudo ./oshibot install           # start the background loop
 ```

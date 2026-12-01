@@ -821,6 +821,7 @@ discord_poll() {
 }
 
 # One message in the Discord channel, edited after each session (an edit sends no notification).
+STOP_REASON=""
 status_message() {
   local msg payload next what
   bot_on || return 0
@@ -829,7 +830,7 @@ status_message() {
   payload=$(jq -nc --arg gems "$(state_get GEMS "?")" --arg stock "$(max_packs)" --arg bonus "$(state_get BONUS 0)" \
     --arg next "$( ((next > 0)) && date -d "@$next" '+%a %H:%M')" --arg what "$what" --arg today "$(recap_line "$(date +%F)")" \
     --arg login "$(state_get LOGIN_DAY "")" --arg routine "$([[ $(state_get ROUTINE_DONE "") == "$(paris_day)" ]] && echo "done" || echo "tonight")" \
-    --arg preset "$PRESET" --arg halted "$([[ -f $HALT ]] && cat "$HALT")" '
+    --arg preset "$PRESET" --arg halted "${STOP_REASON:-$([[ -f $HALT ]] && cat "$HALT")}" '
     {embeds: [{title: (if $halted != "" then "🛑 oshibot stopped" else "🟢 oshibot" end), color: (if $halted != "" then 15680580 else 5763719 end),
       description: (if $halted != "" then $halted else null end),
       fields: [
@@ -2307,8 +2308,9 @@ daily_routine() {
 # ends the loop on a dead session (2) or a safety stop (3)
 loop_stop() {
   case $1 in
-    2) discord_text "oshibot lost its oshicards session: $(session_dead_reason)"; exit 2 ;;
-    3) exit 3 ;;
+    2) STOP_REASON="session lost: $(session_dead_reason)"; status_message
+       discord_text "oshibot lost its oshicards session: $(session_dead_reason)"; exit 2 ;;
+    3) status_message; exit 3 ;;
   esac
 }
 
@@ -2871,6 +2873,7 @@ cmd_help() {
     ${c}oshibot games${R} [name...]       play today's mini-games now: anime, rarer, memory, quiz
     ${c}oshibot missions${R}              do and claim the missions
     ${c}oshibot routine${R}               run the nightly routine now: games, missions, rewards, recap
+    ${c}oshibot recap${R} [preview]        post the daily recap now, or just print it
     ${c}oshibot friend${R} [username]     list your friends, or pick the one for the message mission
     ${c}oshibot sell${R} [--yes]          sell your epics and legendaries numbered above 100
     ${c}oshibot fuse${R}                  fuse common, uncommon and rare duplicates up to epics
