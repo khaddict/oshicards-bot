@@ -2873,7 +2873,7 @@ cmd_help() {
     ${c}oshibot games${R} [name...]       play today's mini-games now: anime, rarer, memory, quiz
     ${c}oshibot missions${R}              do and claim the missions
     ${c}oshibot routine${R}               run the nightly routine now: games, missions, rewards, recap
-    ${c}oshibot recap${R} [preview]        post the daily recap now, or just print it
+    ${c}oshibot recap${R} [preview]       post the daily recap now, or just print it
     ${c}oshibot friend${R} [username]     list your friends, or pick the one for the message mission
     ${c}oshibot sell${R} [--yes]          sell your epics and legendaries numbered above 100
     ${c}oshibot fuse${R}                  fuse common, uncommon and rare duplicates up to epics
