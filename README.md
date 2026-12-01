@@ -233,7 +233,12 @@ With `FUSE_DUPLICATES=1`, the nightly routine fuses after the missions, so the m
 
 ## 🔔 Discord
 
-Set a webhook with `oshibot webhook <url>` (Discord > channel > Edit > Integrations > Webhooks > New Webhook > Copy Webhook URL), and try it with `oshibot webhook test`.
+Two ways to post, pick one:
+
+- **A webhook**, the quick way: `oshibot webhook <url>` (Discord > channel > Edit > Integrations > Webhooks > New Webhook > Copy Webhook URL).
+- **A bot**, a few more steps, and it lets you auction a mythic with a reaction (see below). Once it is set up, everything goes through it and the webhook is no longer needed.
+
+Try either with `oshibot webhook test`.
 
 | Message | When |
 |---|---|
@@ -247,13 +252,14 @@ Set a webhook with `oshibot webhook <url>` (Discord > channel > Edit > Integrati
 
 ### 🔨 Auction a mythic from Discord
 
-With a Discord bot set up, each mythic alert comes with a 🔨 reaction. Click it, and at the next pack session (every hour or two) the card goes up for auction at the lowest start price the site allows, for `AUCTION_HOURS` hours (24). The bot then adds ✅ to the alert, or ⚠️ when the site refuses. Without your 🔨, the mythic stays in your collection. Alerts are forgotten after 7 days. Mythics are never sold or fused otherwise.
+With the Discord bot, each mythic alert comes with a 🔨 reaction. Click it, and at the next pack session (every hour or two) the card goes up for auction at the lowest start price the site allows, for `AUCTION_HOURS` hours (24). The bot then adds ✅ to the alert, or ⚠️ when the site refuses. Without your 🔨, the mythic stays in your collection. Alerts are forgotten after 7 days. Mythics are never sold or fused otherwise.
 
 To set it up:
 
 1. On discord.com/developers, create an application, open **Bot** and copy its token.
-2. In **OAuth2**, tick the `bot` scope and the View Channel, Read Message History and Add Reactions permissions, then open the generated link to add the bot to your server. If the alert channel is private, give the bot those rights on it.
-3. Run `oshibot bot <token> <channel id>`, with the id of the channel your webhook posts to (right click on the channel, Copy Channel ID, in developer mode). The token is kept in `config`, next to the webhook.
+2. In **OAuth2**, tick the `bot` scope, then open the generated link to add the bot to your server.
+3. On the alert channel (Edit Channel > Permissions), add the bot with View Channel, Send Messages, Embed Links, Read Message History and Add Reactions.
+4. Run `oshibot bot <token> <channel id>`, with the id of that channel (right click on the channel, Copy Channel ID, in developer mode). The token is kept in `config`.
 
 ## ⌨️ Commands
 
@@ -273,7 +279,7 @@ To set it up:
 | `oshibot friend [username]` | List your friends, or pick the one for the message mission |
 | `oshibot sell [--yes]` | Sell your epics and legendaries numbered above 100, and the new ones you pull, until Ctrl+C |
 | `oshibot fuse` | Fuse common, uncommon and rare duplicates up to epics |
-| `oshibot bot <token> <channel>` | Set up the Discord bot that auctions the mythics you react 🔨 to (`off` removes it) |
+| `oshibot bot <token> <channel>` | Post to Discord with a bot, which also auctions the mythics you react 🔨 to (`off` removes it) |
 | `oshibot pause <duration>` | Stop playing for a while: `3d`, `12h`, `45m` |
 | `oshibot resume` | Cancel a pause, or restart after a safety stop |
 | `oshibot status` | Account, profile, stock, games, routine, next session, today's pulls |
@@ -333,7 +339,7 @@ Everything lives next to the script and is ignored by git:
 | `session.json` | Your auth tokens. Treat it like a password. |
 | `device.json` | Browser identity, presence key and device cookies |
 | `profile` | Your schedule and settings |
-| `config` | Discord webhook URL and bot token |
+| `config` | Discord webhook URL or bot token |
 | `history.tsv` | One line per opened pack, used by `stats` and the recap |
 | `rarity.tsv` | Rarity and anime of every card the tool has seen, used by the mini-games |
 | `digest.tsv` | Events waiting for the next recap |

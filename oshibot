@@ -580,10 +580,26 @@ idle() {
 
 # ---------- discord ----------
 
+bot_on() { [[ -n $DISCORD_BOT_TOKEN && -n $DISCORD_CHANNEL ]]; }
+discord_on() { bot_on || [[ -n $WEBHOOK ]]; }
+
+# posts payload $1 with the bot when set up, else with the webhook. Sets HTTP_STATUS and DISCORD_MSG
+DISCORD_MSG=""
+discord_post() {
+  DISCORD_MSG=""
+  if bot_on; then
+    discord_api POST "/channels/$DISCORD_CHANNEL/messages" "$(jq -c 'del(.username)' <<<"$1")"
+    HTTP_STATUS=$DISCORD_STATUS; HTTP_BODY=$DISCORD_BODY
+  else
+    http_post "$WEBHOOK?wait=true" "$1"
+  fi
+  DISCORD_MSG=$(jq -r '.id // empty' <<<"$HTTP_BODY" 2>/dev/null)
+}
+
 discord_send() {
-  [[ -z $WEBHOOK ]] && return 0
-  http_post "$WEBHOOK" "$1"
-  [[ $HTTP_STATUS == 2* ]] || warn "Discord webhook failed ($HTTP_STATUS)"
+  discord_on || return 0
+  discord_post "$1"
+  [[ $HTTP_STATUS == 2* ]] || warn "Discord post failed ($HTTP_STATUS)"
 }
 
 # routine news waits for the daily recap instead of posting right away
@@ -619,7 +635,6 @@ loot_payload() {
 
 # ---------- mythic auctions from Discord ----------
 
-bot_on() { [[ -n $DISCORD_BOT_TOKEN && -n $DISCORD_CHANNEL && -n $WEBHOOK ]]; }
 
 # Discord API call with the bot: $1 = method, $2 = path, $3 = optional JSON body. Sets DISCORD_STATUS, DISCORD_BODY
 discord_api() {
@@ -647,9 +662,8 @@ pull_alerts() {
   while IFS= read -r card; do
     payload=$(NOTIFY_RARITIES='["mythic"]' loot_payload "$(jq -c '{result: {boosters: [{cards: [.]}]}}' <<<"$card")" |
       jq -c '.embeds[0].footer = {text: "React 🔨 to put it up for auction"}')
-    http_post "$WEBHOOK?wait=true" "$payload"
-    id=$(jq -r '.id // empty' <<<"$HTTP_BODY" 2>/dev/null)
-    [[ $HTTP_STATUS == 2* && -n $id ]] || { warn "Discord webhook failed ($HTTP_STATUS)"; continue; }
+    discord_post "$payload"; id=$DISCORD_MSG
+    [[ $HTTP_STATUS == 2* && -n $id ]] || { warn "Discord post failed ($HTTP_STATUS)"; continue; }
     discord_react "$id" %F0%9F%94%A8 || warn "Discord bot could not react ($DISCORD_STATUS)"
     jq -r --arg m "$id" --arg t "$(now)" '[$m, .card_id, .serial, .name, $t] | @tsv' <<<"$card" >>"$MYTHICS"
   done < <(jq -c '.result.boosters[].cards[] | select(.rarity == "mythic")' <<<"$1" 2>/dev/null)
@@ -2113,7 +2127,7 @@ recap_payload() {
 recap_day() { date -d "$(paris_day) -1 day" +%F; }
 
 send_recap() {
-  (( DAILY_RECAP )) && [[ -n $WEBHOOK ]] || return 0
+  (( DAILY_RECAP )) && discord_on || return 0
   discord_send "$(recap_payload "$(recap_day)")"
   [[ $HTTP_STATUS == 2* ]] && rm -f "$DIGEST"
   return 0
@@ -2385,7 +2399,7 @@ To create the URL: Discord > channel > Edit > Integrations > Webhooks > New Webh
 EOF
       ;;
     test)
-      [[ -z $WEBHOOK ]] && die "no webhook configured"
+      discord_on || die "no webhook or Discord bot configured"
       discord_send "$(NOTIFY_RARITIES='["mythic"]' loot_payload '{"result":{"boosters":[{"cards":[{"name":"Test card","rarity":"mythic","serial":1,"series_title":"oshibot webhook test","image_url":"https://s4.anilist.co/file/anilistcdn/character/large/3437.jpg","is_new":true,"variant":null}]}]}}')"
       [[ $HTTP_STATUS == 2* ]] && ok "test message sent"
       ;;
@@ -2413,7 +2427,9 @@ cmd_bot() {
       discord_api GET "/channels/$c" || die "the bot cannot see channel $c (HTTP $DISCORD_STATUS): invite it to the server, with View Channel, Read Message History and Add Reactions"
       config_set DISCORD_BOT_TOKEN "$t"; config_set DISCORD_CHANNEL "$c"
       ok "Discord bot set up on #$(jq -r .name <<<"$DISCORD_BODY")"
-      [[ -n $WEBHOOK ]] || warn "set the webhook of that channel too: oshibot webhook <url>" ;;
+      discord_api POST "/channels/$c/messages" '{"content":"oshibot is connected 👋"}' >/dev/null ||
+        warn "the bot cannot post there (HTTP $DISCORD_STATUS): give it Send Messages and Embed Links on that channel"
+      [[ -n $WEBHOOK ]] && log "everything now goes through the bot: you can remove the webhook with oshibot webhook off" ;;
   esac
 }
 
@@ -2606,7 +2622,7 @@ cmd_status() {
   fi
   missions_on && echo "Missions: $([[ -n $DO_MISSIONS ]] && echo "done and claimed" || echo "claimed") automatically, next check $(n=$(state_get MISSIONS_NEXT 0); ((n > $(now))) && date -d "@$n" +%H:%M || echo "at the next session")"
   echo "Routine : $([[ $(state_get ROUTINE_DONE "") == "$(paris_day)" ]] && echo "${GRN}done today${R}, next one between $ROUTINE_FROM and $ROUTINE_TO" || echo "today between $ROUTINE_FROM and $ROUTINE_TO (Paris time)")"
-  echo "Webhook : $([[ -n $WEBHOOK ]] && echo "${GRN}configured${R}" || echo "${YEL}not configured${R} (run: oshibot webhook <url>)")"
+  echo "Discord : $(if bot_on; then echo "${GRN}bot${R}, mythics can be auctioned with 🔨"; elif [[ -n $WEBHOOK ]]; then echo "${GRN}webhook${R}"; else echo "${YEL}not configured${R} (run: oshibot webhook <url>, or oshibot bot <token> <channel>)"; fi)"
   if [[ -f $UNIT ]]; then
     echo "Service : $(systemctl is-active "$SERVICE" 2>/dev/null)"
   else
@@ -2722,7 +2738,7 @@ cmd_help() {
     ${c}oshibot profile${R}               show your current play style
     ${c}oshibot browser${R}               refresh your browser's identity, keeps the session
     ${c}oshibot webhook${R} test|off      send a test message, or remove the webhook
-    ${c}oshibot bot${R} <token> <channel> Discord bot: react 🔨 to a mythic alert to auction it
+    ${c}oshibot bot${R} <token> <channel> post with a Discord bot, react 🔨 to a mythic to auction it
 
   ${B}${YEL}SERVICE${R}
     ${c}oshibot uninstall${R}             stop and remove the service
