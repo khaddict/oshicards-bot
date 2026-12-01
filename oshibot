@@ -20,6 +20,7 @@ PAUSE="$DIR/pause"
 HALT="$DIR/halted"
 RARITIES="$DIR/rarity.tsv"
 MYTHICS="$DIR/mythics.tsv"
+AUCTIONS="$DIR/auctions.tsv"
 LOCK="$DIR/.lock"
 
 REF="dxfbhiodyzhizffghkoi"
@@ -418,7 +419,7 @@ PAGE_CODE=000
 PAGE_HTML=""
 # loads a page of the site like a browser tab would; $1 = path, default the pack page
 visit_page() {
-  local hdr path=${1:-/$LOCALE/open/$SLUG}
+  local hdr gems path=${1:-/$LOCALE/open/$SLUG}
   hdr=$(mktemp)
   PAGE_HTML=$(mktemp)
   PAGE_CODE=$("$CURL_BIN" -sS -m 30 "${BROWSER[@]}" -H "$(cookie_header)" \
@@ -426,7 +427,12 @@ visit_page() {
     -H 'sec-fetch-dest: document' -H 'sec-fetch-mode: navigate' -H 'sec-fetch-site: none' \
     -H 'upgrade-insecure-requests: 1' --compressed \
     -D "$hdr" -o "$PAGE_HTML" -w '%{http_code}' "$SITE$path" 2>/dev/null) || PAGE_CODE=000
-  [[ $PAGE_CODE == 200 ]] && save_site_cookies "$hdr"
+  if [[ $PAGE_CODE == 200 ]]; then
+    save_site_cookies "$hdr"
+    # the gem balance shown in the page header
+    gems=$(grep -oP '\\?"bonus\\?":\d+,\\?"gems\\?":\K\d+' "$PAGE_HTML" | head -1)
+    [[ -n $gems ]] && state_set GEMS "$gems"
+  fi
   rm -f "$hdr"
 }
 
@@ -676,10 +682,10 @@ auction_copy() {
   sb_rpc trade_my_copies "$(jq -nc --argjson c "$card" '{p_card_id: $c, p_offset: 0, p_limit: 120, p_with_locked: true}')" || return 1
   read -r copy value < <(jq -r --argjson n "$num" 'map(select(.print_no == $n and .listed == null)) | first // empty | "\(.copy_id) \(.value)"' <<<"$HTTP_BODY")
   [[ -n $copy ]] || { warn "auction: copy N°$num not found, or already on sale" >&2; return 1; }
+  sb_rpc my_auctions '{}' || return 1
+  hours=$(jq -r --argjson h "$AUCTION_HOURS" 'if (.durations // [$h]) | index($h) then $h else (.durations | max) end' <<<"$HTTP_BODY")
   sb_rpc market_card_summary "$(jq -nc --argjson c "$card" '{p_card_id: $c}')" || return 1
-  read -r start hours < <(jq -r --argjson v "$value" --argjson h "$AUCTION_HOURS" '[
-    ([.min_allowed // 1, (if (.value_floor_divisor // 0) > 0 then ($v / .value_floor_divisor | ceil) else 0 end)] | max),
-    (if (.durations // [$h]) | index($h) then $h else (.durations | max) end)] | @tsv' <<<"$HTTP_BODY")
+  start=$(jq -r --argjson v "$value" '[.min_allowed // 1, (if (.value_floor_divisor // 0) > 0 then ($v / .value_floor_divisor | ceil) else 0 end)] | max' <<<"$HTTP_BODY")
   visit_page "$path"; html=$PAGE_HTML
   [[ $PAGE_CODE == 403 || $PAGE_CODE == 429 ]] && { rm -f "$html"; halt "the market page answered HTTP $PAGE_CODE"; return 3; }
   idle "$(rand 3 8)"
@@ -726,11 +732,120 @@ mythic_reactions() {
       ok "mythic $name #$num up for auction from $start gems for $AUCTION_HOURS hours"
       digest_add auction "$name #$num from $start gems"
       discord_react "$id" %E2%9C%85
+      printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$card" "$num" "$name" "$(now)" >>"$AUCTIONS"
     else
       discord_react "$id" %E2%9A%A0%EF%B8%8F
     fi
   done 3<"$MYTHICS"
   mv "$keep" "$MYTHICS"
+  return 0
+}
+
+# Follows the auctions started from Discord: once one is over, the recap tells the price, and the
+# alert gets 💰 (sold) or ↩️ (no bid, the card is back). 0 = ok
+auction_results() {
+  local keep id card num name ts st price
+  bot_on && [[ -s $AUCTIONS ]] || return 0
+  sb_rpc my_auctions '{}' || return 0
+  keep=$(mktemp)
+  while IFS=$'\t' read -r id card num name ts; do
+    read -r st price < <(jq -r --argjson c "$card" --argjson n "$num" '[.selling[]? | select(.card_id == $c and .print_no == $n)]
+      | sort_by(.created_at) | last // empty | "\(.status) \(.final_price // 0)"' <<<"$HTTP_BODY")
+    case $st in
+      active | ending | "")
+        (( $(now) - ts < 10 * 86400 )) && printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$card" "$num" "$name" "$ts" >>"$keep" ;;
+      sold)
+        ok "mythic $name #$num sold at auction for $price gems"
+        digest_add auction "$name #$num sold for $price gems (+$(( price * 95 / 100 )))"
+        discord_react "$id" %F0%9F%92%B0 ;;
+      *)
+        log "mythic $name #$num got no bid, back in your collection"
+        digest_add auction "$name #$num got no bid, back in your collection"
+        discord_react "$id" %E2%86%A9%EF%B8%8F ;;
+    esac
+  done <"$AUCTIONS"
+  mv "$keep" "$AUCTIONS"
+  [[ -s $AUCTIONS ]] || rm -f "$AUCTIONS"
+}
+
+# The quiz asked for help on Discord: your 1️⃣ or 2️⃣ under that message sends that answer.
+# 0 = ok, 3 = safety stop
+QUIZ_HTML=""
+quiz_from_discord() {
+  local msg pick name me rc
+  bot_on || return 0
+  msg=$(state_get QUIZ_MSG "")
+  [[ -n $msg ]] || return 0
+  if [[ $(state_get QUIZ_ASKED "") != "$(paris_day)" ]]; then
+    state_set QUIZ_MSG ""; return 0
+  fi
+  me=$(state_get BOT_ID "")
+  for pick in 1 2; do
+    discord_api GET "/channels/$DISCORD_CHANNEL/messages/$msg/reactions/${pick}%EF%B8%8F%E2%83%A3?limit=20" || continue
+    [[ $(jq -r --arg me "$me" 'any(.[]; .id != $me)' <<<"$DISCORD_BODY") == true ]] && break
+    pick=""
+  done
+  [[ -n $pick ]] || return 0
+  name=$(state_get "QUIZ_PICK$pick" "")
+  state_set QUIZ_MSG ""
+  visit_page "/$LOCALE/quiz"; QUIZ_HTML=$PAGE_HTML
+  if [[ $PAGE_CODE != 200 ]] || ! quiz_read_state "$QUIZ_HTML" || [[ $(jq -r .finished <<<"$QUIZ_STATE") == true ]]; then
+    rm -f "$QUIZ_HTML"; return 0
+  fi
+  idle "$(rand 3 8)"
+  quiz_guess "$name"; rc=$?
+  rm -f "$QUIZ_HTML"
+  (( rc == 3 )) && return 3
+  (( rc == 0 )) || return 0
+  state_set GAME_quiz_DAY "$(paris_day)"
+  if [[ $(jq -r '.solved // .correct' <<<"$QUIZ_STATE") == true ]]; then
+    state_set GAME_quiz_RESULT "$(jq -r '"found \(.answer.name // ""), +\(.gems // 0) gems"' <<<"$QUIZ_STATE")"
+    ok "quiz: answered $name from Discord, correct"
+    discord_react "$msg" %E2%9C%85
+  else
+    state_set GAME_quiz_RESULT "missed, it was $(jq -r '.answer.name // "?"' <<<"$QUIZ_STATE")"
+    warn "quiz: answered $name from Discord, wrong"
+    discord_react "$msg" %E2%9D%8C
+  fi
+  return 0
+}
+
+# everything the bot watches on Discord, after a pack session. 0 = ok, 2 = dead session, 3 = safety stop
+discord_poll() {
+  local rc
+  bot_on || return 0
+  mythic_reactions; rc=$?
+  (( rc == 0 )) || return $rc
+  auction_results
+  quiz_from_discord
+}
+
+# One message in the Discord channel, edited after each session (an edit sends no notification).
+status_message() {
+  local msg payload next what
+  bot_on || return 0
+  next=$(state_get NEXT 0); what=$(state_get NEXT_WHAT session)
+  load_stats
+  payload=$(jq -nc --arg gems "$(state_get GEMS "?")" --arg stock "$(max_packs)" --arg bonus "$(state_get BONUS 0)" \
+    --arg next "$( ((next > 0)) && date -d "@$next" '+%a %H:%M')" --arg what "$what" --arg today "$(recap_line "$(date +%F)")" \
+    --arg login "$(state_get LOGIN_DAY "")" --arg routine "$([[ $(state_get ROUTINE_DONE "") == "$(paris_day)" ]] && echo "done" || echo "tonight")" \
+    --arg preset "$PRESET" --arg halted "$([[ -f $HALT ]] && cat "$HALT")" '
+    {embeds: [{title: (if $halted != "" then "🛑 oshibot stopped" else "🟢 oshibot" end), color: (if $halted != "" then 15680580 else 5763719 end),
+      description: (if $halted != "" then $halted else null end),
+      fields: [
+        {name: "💎 Gems", value: $gems, inline: true},
+        {name: "📦 Stock", value: ("up to " + $stock + ", " + $bonus + " bonus"), inline: true},
+        {name: "⏭️ Next", value: (if $next == "" then "?" else $what + " at " + $next end), inline: true},
+        {name: "📊 Today", value: $today, inline: false},
+        {name: "📅 Login", value: (if $login == "" then "?" else "day " + $login end), inline: true},
+        {name: "🌙 Routine", value: $routine, inline: true}],
+      footer: {text: ("Updated after every session · " + $preset + " preset")}, timestamp: (now | todate)}]}')
+  msg=$(state_get STATUS_MSG "")
+  if [[ -n $msg ]] && discord_api PATCH "/channels/$DISCORD_CHANNEL/messages/$msg" "$payload"; then
+    return 0
+  fi
+  [[ -n $msg && $DISCORD_STATUS != 404 ]] && return 0
+  discord_api POST "/channels/$DISCORD_CHANNEL/messages" "$payload" && state_set STATUS_MSG "$(jq -r .id <<<"$DISCORD_BODY")"
   return 0
 }
 
@@ -1316,7 +1431,6 @@ quiz_guess() {
 # Plays the daily quiz: two throwaway guesses reveal the anime, then the pixelated picture is
 # compared with that anime's cards. The last guess is only sent when one card clearly stands out,
 # otherwise you get the candidates on Discord. 0 = done or skipped, 2 = dead session, 3 = safety stop
-QUIZ_HTML=""
 play_quiz() {
   local rc today tries hint slug dir html match name second ratio n junk played=0
   today=$(paris_day)
@@ -1391,7 +1505,15 @@ play_quiz() {
     if [[ -z $name ]] || ! awk -v r="${ratio:-0}" 'BEGIN { exit !(r >= 2) }'; then
       state_set QUIZ_ASKED "$today"
       warn "quiz: not sure (${name:-no candidate}${second:+ or $second}), left for you"
-      discord_text "\"Who is it?\" needs you today: the anime is **$hint**. $([[ -n $name ]] && echo "Best guesses: $name or $second." || echo "No candidate found.") One try left, finish it on the site."
+      if bot_on && [[ -n $name && -n $second ]]; then
+        discord_post "$(jq -nc --arg c "\"Who is it?\" needs you today: the anime is **$hint**. React 1️⃣ for **$name** or 2️⃣ for **$second**, oshibot answers at the next session. Or finish it on the site." '{content: $c}')"
+        if [[ -n $DISCORD_MSG ]]; then
+          state_set QUIZ_MSG "$DISCORD_MSG"; state_set QUIZ_PICK1 "$name"; state_set QUIZ_PICK2 "$second"
+          discord_react "$DISCORD_MSG" 1%EF%B8%8F%E2%83%A3; discord_react "$DISCORD_MSG" 2%EF%B8%8F%E2%83%A3
+        fi
+      else
+        discord_text "\"Who is it?\" needs you today: the anime is **$hint**. $([[ -n $name ]] && echo "Best guesses: $name or $second." || echo "No candidate found.") One try left, finish it on the site."
+      fi
       rm -f "$QUIZ_HTML"; return 0
     fi
     log "quiz: anime \"$hint\", picture matches $name (${ratio}x closer than $second)"
@@ -2075,7 +2197,7 @@ market_line() {
 
 # the daily recap, as one Discord embed: yesterday's packs, today's games, missions and rewards
 recap_payload() {
-  local d=$1 games="" g r mythics="" missions="" claimed="" rewards="" fused="" img="" streak market
+  local d=$1 games="" g r mythics="" missions="" claimed="" rewards="" fused="" img="" streak market gems
   load_stats
   for g in $PLAY_GAMES; do
     [[ $(state_get "GAME_${g}_DAY" "") == "$(paris_day)" ]] || continue
@@ -2096,10 +2218,15 @@ recap_payload() {
   fi
   streak=$(state_get LOGIN_DAY "")
   market=$(market_line "$d")
+  gems=$(state_get GEMS "")
+  if [[ -n $gems ]]; then
+    g=$(state_get GEMS_RECAP "")
+    gems=$(printf "%'d" "$gems" 2>/dev/null || echo "$gems")$([[ -n $g ]] && printf ' (%+d since the last recap)' $(( $(state_get GEMS 0) - g )))
+  fi
   jq -nc --arg day "$(date -d "$d" '+%A %d %B')" --arg packs "${S_PACKS[$d]:-0}" \
     --arg rare "${S_RARE[$d]:-0}" --arg epic "${S_EPIC[$d]:-0}" --arg leg "${S_LEG[$d]:-0}" --arg myth "${S_MYTH[$d]:-0}" \
     --arg mythics "$mythics" --arg games "${games%$'\n'}" --arg missions "$missions" --arg claimed "$claimed" \
-    --arg rewards "$rewards" --arg fused "$fused" --arg market "$market" --arg img "$img" --arg streak "$streak" --arg preset "$PRESET" --arg stock "$(max_packs)" '
+    --arg rewards "$rewards" --arg fused "$fused" --arg market "$market" --arg gems "$gems" --arg img "$img" --arg streak "$streak" --arg preset "$PRESET" --arg stock "$(max_packs)" '
     def field(n; v): if v == "" then empty else {name: n, value: (v | .[:1000]), inline: false} end;
     {username: "oshibot", embeds: [{
       title: ("🌙 Daily recap · " + $day),
@@ -2114,6 +2241,7 @@ recap_payload() {
         field("🎁 Rewards"; $rewards),
         field("⚗️ Fusion"; $fused),
         field("💰 Market"; $market),
+        (if $gems == "" then empty else {name: "💎 Gems", value: $gems, inline: true} end),
         (if $streak == "" then empty else {name: "📅 Login streak", value: ("Day " + $streak), inline: true} end),
         {name: "📦 Free stock", value: ("Up to " + $stock), inline: true}
       ],
@@ -2129,7 +2257,10 @@ recap_day() { date -d "$(paris_day) -1 day" +%F; }
 send_recap() {
   (( DAILY_RECAP )) && discord_on || return 0
   discord_send "$(recap_payload "$(recap_day)")"
-  [[ $HTTP_STATUS == 2* ]] && rm -f "$DIGEST"
+  if [[ $HTTP_STATUS == 2* ]]; then
+    rm -f "$DIGEST"
+    state_set GEMS_RECAP "$(state_get GEMS "")"
+  fi
   return 0
 }
 
@@ -2223,6 +2354,7 @@ cmd_run() {
       if (( rat <= target )); then
         (( rat < $(now) + 60 )) && rat=$(( $(now) + $(rand 60 300) ))
         state_set NEXT "$rat"; state_set NEXT_WHAT routine
+        status_message
         log "daily routine at $(date -d "@$rat" '+%a %H:%M') (in $(( (rat - $(now)) / 60 )) min)"
         sleep $(( rat - $(now) ))
         (( $(pause_until) > $(now) )) && continue
@@ -2236,7 +2368,7 @@ cmd_run() {
           log "selling epics and legendaries, $ROUTINE_SELL_MINUTES min at most"
           sell_watch $(( ROUTINE_SELL_MINUTES * 60 )) once; rc=$?
         fi
-        (( rc == 0 )) && { locked mythic_reactions; rc=$?; }
+        (( rc == 0 )) && { locked discord_poll; rc=$?; }
         loop_stop "$rc"
         continue
       fi
@@ -2249,6 +2381,7 @@ cmd_run() {
       fi
     fi
     state_set NEXT "$target"; state_set NEXT_WHAT session
+    status_message
     log "next session at $(date -d "@$target" '+%a %H:%M') (in $(( (target - $(now)) / 60 )) min)$( ((SLEEP_MIN > 0)) && echo ", night from $(date -d "@$BED" +%H:%M) to $(date -d "@$WAKE" +%H:%M)")$( ((DAY_FACTOR > 10)) && echo ', light day')"
     gap=$(( target - $(now) ))
     sleep $(( gap > 0 ? gap : 0 ))
@@ -2261,7 +2394,7 @@ cmd_run() {
       sleep "$(rand 5 30)"
       locked claim_missions; rc=$?
     fi
-    (( rc == 0 )) && { locked mythic_reactions; rc=$?; }
+    (( rc == 0 )) && { locked discord_poll; rc=$?; }
     loop_stop "$rc"
   done
 }
@@ -2282,7 +2415,7 @@ restart_service() {
 # when run with sudo, hand the data files back to the owner of the directory
 fix_owner() {
   (( EUID == 0 )) || return 0
-  chown -f "$(stat -c %U:%G "$DIR")" "$SESSION" "$DEVICE" "$PROFILE" "$CONFIG" "$STATE" "$HISTORY" "$DIGEST" "$RARITIES" "$MYTHICS" "$PAUSE" "$HALT" "$LOCK" 2>/dev/null
+  chown -f "$(stat -c %U:%G "$DIR")" "$SESSION" "$DEVICE" "$PROFILE" "$CONFIG" "$STATE" "$HISTORY" "$DIGEST" "$RARITIES" "$MYTHICS" "$AUCTIONS" "$PAUSE" "$HALT" "$LOCK" 2>/dev/null
   return 0
 }
 
@@ -2431,6 +2564,16 @@ cmd_bot() {
         warn "the bot cannot post there (HTTP $DISCORD_STATUS): give it Send Messages and Embed Links on that channel"
       [[ -n $WEBHOOK ]] && log "everything now goes through the bot: you can remove the webhook with oshibot webhook off" ;;
   esac
+}
+
+# run by systemd each time the service stops: warns on Discord when it was not a clean stop
+# and the tool did not already say why (dead session, safety stop). At most once every 6 hours.
+cmd_service_stopped() {
+  [[ ${SERVICE_RESULT:-success} == success ]] && return 0
+  [[ ${EXIT_STATUS:-} == 2 || ${EXIT_STATUS:-} == 3 ]] && return 0
+  (( $(now) - $(state_get DOWN_ALERT 0) < 21600 )) && return 0
+  state_set DOWN_ALERT "$(now)"
+  discord_text "⚠️ The oshibot service stopped unexpectedly (${SERVICE_RESULT}, ${EXIT_CODE:-?} ${EXIT_STATUS:-?}). systemd starts it again in a minute. If this comes back, check \`oshibot logs\`."
 }
 
 FORCE_PACK=""
@@ -2658,6 +2801,7 @@ ExecStart=$DIR/oshibot run
 Restart=on-failure
 RestartSec=60
 RestartPreventExitStatus=2 3
+ExecStopPost=$DIR/oshibot service-stopped
 
 [Install]
 WantedBy=multi-user.target
@@ -2764,6 +2908,7 @@ main() {
     friend) cmd_friend "$@" ;;
     sell) cmd_sell "$@" ;;
     bot) cmd_bot "$@" ;;
+    service-stopped) cmd_service_stopped ;;
     fuse) ensure_profile; locked fuse_up ;;
     games) ensure_profile; locked play_games "$@" ;;
     missions) ensure_profile; locked claim_missions ;;

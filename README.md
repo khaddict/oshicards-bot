@@ -243,16 +243,18 @@ Try either with `oshibot webhook test`.
 | Message | When |
 |---|---|
 | A card with its art | as soon as it is pulled, for the rarities in `NOTIFY_RARITIES` (legendary and mythic by default) |
-| 🌙 Daily recap | after the nightly routine: yesterday's packs and rarities, mythic pulls, mini-game results, missions done and claimed, rewards, fusions, market sales and gems earned, login streak |
+| 🌙 Daily recap | after the nightly routine: yesterday's packs and rarities, mythic pulls, mini-game results, missions done and claimed, rewards, fusions, market sales and gems earned, mythic auctions, gem balance, login streak |
 | ⚠️ Missions to check | after the routine, only when a mission needs you |
-| "Who is it?" needs you | when the quiz picture matches no card clearly enough |
+| "Who is it?" needs you | when the quiz picture matches no card clearly enough. With the bot, react 1️⃣ or 2️⃣ to pick one of the two candidates, and oshibot answers at the next session |
 | Stopped, session lost | when the tool stops itself |
+| Service stopped unexpectedly | when the service crashes, at most once every 6 hours |
+| 🟢 Status (bot only) | one message, edited after every session (an edit sends no notification): gems, stock, next session, today's pulls. Pin it |
 
 `oshibot recap preview` prints the recap without posting it. `DAILY_RECAP=0` turns it off.
 
 ### 🔨 Auction a mythic from Discord
 
-With the Discord bot, each mythic alert comes with a 🔨 reaction. Click it, and at the next pack session (every hour or two) the card goes up for auction at the lowest start price the site allows, for `AUCTION_HOURS` hours (24). The bot then adds ✅ to the alert, or ⚠️ when the site refuses. Without your 🔨, the mythic stays in your collection. Alerts are forgotten after 7 days. Mythics are never sold or fused otherwise.
+With the Discord bot, each mythic alert comes with a 🔨 reaction. Click it, and at the next pack session (every hour or two) the card goes up for auction at the lowest start price the site allows, for `AUCTION_HOURS` hours (24). The bot then adds ✅ to the alert, or ⚠️ when the site refuses (the site allows 5 auctions at a time). Once the auction is over, the recap gives the price, and the alert gets 💰, or ↩️ when nobody bid and the card is back in your collection. Without your 🔨, the mythic stays in your collection. Alerts are forgotten after 7 days. Mythics are never sold or fused otherwise.
 
 To set it up:
 
@@ -344,6 +346,7 @@ Everything lives next to the script and is ignored by git:
 | `rarity.tsv` | Rarity and anime of every card the tool has seen, used by the mini-games |
 | `digest.tsv` | Events waiting for the next recap |
 | `mythics.tsv` | Mythic alerts waiting for your 🔨 on Discord |
+| `auctions.tsv` | Mythic auctions started from Discord, until they end |
 | `state`, `pause`, `halted` | Runtime state |
 
 ## ⚠️ Limitations
