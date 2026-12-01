@@ -19,6 +19,7 @@ DIGEST="$DIR/digest.tsv"
 PAUSE="$DIR/pause"
 HALT="$DIR/halted"
 RARITIES="$DIR/rarity.tsv"
+MYTHICS="$DIR/mythics.tsv"
 LOCK="$DIR/.lock"
 
 REF="dxfbhiodyzhizffghkoi"
@@ -53,6 +54,9 @@ SELL_LEGENDARY_PRICE=80
 SELL_HOURS=72
 FUSE_DUPLICATES=0
 ROUTINE_SELL_MINUTES=0
+AUCTION_HOURS=24
+DISCORD_BOT_TOKEN=""
+DISCORD_CHANNEL=""
 GAP_MIN=90; GAP_MAX=180
 SKIP_CHANCE=10; SKIP_EXTRA_MIN=45; SKIP_EXTRA_MAX=90
 LIGHT_DAY_CHANCE=10; PARTIAL_CHANCE=10
@@ -220,6 +224,8 @@ SELL_HOURS=$SELL_HOURS
 # waiting at most this many minutes for free market slots (0 = no selling)
 FUSE_DUPLICATES=$FUSE_DUPLICATES
 ROUTINE_SELL_MINUTES=$ROUTINE_SELL_MINUTES
+# hours of the auction of a mythic you react to with 🔨 on Discord (needs: oshibot bot)
+AUCTION_HOURS=$AUCTION_HOURS
 CURL_BIN=$CURL_BIN
 EOF
 }
@@ -611,6 +617,109 @@ loot_payload() {
     end' <<<"$1"
 }
 
+# ---------- mythic auctions from Discord ----------
+
+bot_on() { [[ -n $DISCORD_BOT_TOKEN && -n $DISCORD_CHANNEL && -n $WEBHOOK ]]; }
+
+# Discord API call with the bot: $1 = method, $2 = path, $3 = optional JSON body. Sets DISCORD_STATUS, DISCORD_BODY
+discord_api() {
+  local out
+  out=$("$CURL_BIN" -sS -m 20 -X "$1" -H "Authorization: Bot $DISCORD_BOT_TOKEN" -H 'Content-Type: application/json' \
+    ${3:+-d "$3"} -w $'\n%{http_code}' "https://discord.com/api/v10$2" 2>/dev/null) || { DISCORD_STATUS=000; DISCORD_BODY=""; return 1; }
+  DISCORD_STATUS=${out##*$'\n'}; DISCORD_BODY=${out%$'\n'*}
+  [[ $DISCORD_STATUS == 2* ]]
+}
+
+# $1 = message id, $2 = URL-encoded emoji
+discord_react() { discord_api PUT "/channels/$DISCORD_CHANNEL/messages/$1/reactions/$2/@me"; }
+
+# posts the rare pulls of an /api/open answer $1. With the bot set up, each mythic gets its own
+# message with a 🔨 reaction, and is remembered so that your 🔨 puts it up for auction.
+pull_alerts() {
+  local payload card id
+  if ! bot_on || [[ $(jq -r 'index("mythic") != null' <<<"$NOTIFY_RARITIES") != true ]]; then
+    payload=$(loot_payload "$1")
+    [[ -n $payload ]] && discord_send "$payload"
+    return 0
+  fi
+  payload=$(NOTIFY_RARITIES=$(jq -c 'map(select(. != "mythic"))' <<<"$NOTIFY_RARITIES") loot_payload "$1")
+  [[ -n $payload ]] && discord_send "$payload"
+  while IFS= read -r card; do
+    payload=$(NOTIFY_RARITIES='["mythic"]' loot_payload "$(jq -c '{result: {boosters: [{cards: [.]}]}}' <<<"$card")" |
+      jq -c '.embeds[0].footer = {text: "React 🔨 to put it up for auction"}')
+    http_post "$WEBHOOK?wait=true" "$payload"
+    id=$(jq -r '.id // empty' <<<"$HTTP_BODY" 2>/dev/null)
+    [[ $HTTP_STATUS == 2* && -n $id ]] || { warn "Discord webhook failed ($HTTP_STATUS)"; continue; }
+    discord_react "$id" %F0%9F%94%A8 || warn "Discord bot could not react ($DISCORD_STATUS)"
+    jq -r --arg m "$id" --arg t "$(now)" '[$m, .card_id, .serial, .name, $t] | @tsv' <<<"$card" >>"$MYTHICS"
+  done < <(jq -c '.result.boosters[].cards[] | select(.rarity == "mythic")' <<<"$1" 2>/dev/null)
+}
+
+# Puts your copy N°$2 of card $1 up for auction at the lowest start price the site allows.
+# Prints the start price. 0 = ok, 1 = refused, 3 = safety stop
+auction_copy() {
+  local card=$1 num=$2 copy value start hours path="/$LOCALE/market?tab=sell" html e
+  sb_rpc trade_my_copies "$(jq -nc --argjson c "$card" '{p_card_id: $c, p_offset: 0, p_limit: 120, p_with_locked: true}')" || return 1
+  read -r copy value < <(jq -r --argjson n "$num" 'map(select(.print_no == $n and .listed == null)) | first // empty | "\(.copy_id) \(.value)"' <<<"$HTTP_BODY")
+  [[ -n $copy ]] || { warn "auction: copy N°$num not found, or already on sale" >&2; return 1; }
+  sb_rpc market_card_summary "$(jq -nc --argjson c "$card" '{p_card_id: $c}')" || return 1
+  read -r start hours < <(jq -r --argjson v "$value" --argjson h "$AUCTION_HOURS" '[
+    ([.min_allowed // 1, (if (.value_floor_divisor // 0) > 0 then ($v / .value_floor_divisor | ceil) else 0 end)] | max),
+    (if (.durations // [$h]) | index($h) then $h else (.durations | max) end)] | @tsv' <<<"$HTTP_BODY")
+  visit_page "$path"; html=$PAGE_HTML
+  [[ $PAGE_CODE == 403 || $PAGE_CODE == 429 ]] && { rm -f "$html"; halt "the market page answered HTTP $PAGE_CODE"; return 3; }
+  idle "$(rand 3 8)"
+  if ! call_action createAuctionAction "$path" "$(jq -nc --argjson i "$copy" --argjson p "$start" --argjson h "$hours" '[$i, $p, $h, null, true]')" "$html"; then
+    rm -f "$html"
+    [[ $ACT_STATUS == 403 || $ACT_STATUS == 429 ]] && { halt "an auction answered HTTP $ACT_STATUS"; return 3; }
+    warn "auction refused (HTTP $ACT_STATUS)" >&2; return 1
+  fi
+  rm -f "$html"
+  e=$(jq -r '.error // empty' <<<"$ACT_BODY" 2>/dev/null)
+  [[ -n $e ]] && { warn "auction refused: $e" >&2; return 1; }
+  echo "$start"
+}
+
+# Looks at the mythic alerts on Discord: one you reacted to with 🔨 goes up for auction, then gets ✅
+# (or ⚠️ when the site refuses). Alerts are forgotten after 7 days. 0 = ok, 2 = dead session, 3 = safety stop
+mythic_reactions() {
+  local me id card num name ts keep start rc
+  bot_on && [[ -s $MYTHICS ]] || return 0
+  me=$(state_get BOT_ID "")
+  if [[ -z $me ]]; then
+    discord_api GET /users/@me || { warn "Discord bot unreachable ($DISCORD_STATUS)"; return 0; }
+    me=$(jq -r .id <<<"$DISCORD_BODY"); state_set BOT_ID "$me"
+  fi
+  load_browser
+  ensure_session; rc=$?
+  (( rc == 2 )) && return 2
+  (( rc == 1 )) && return 0
+  keep=$(mktemp)
+  while IFS=$'\t' read -r id card num name ts <&3; do
+    (( $(now) - ts > 7 * 86400 )) && continue
+    if ! discord_api GET "/channels/$DISCORD_CHANNEL/messages/$id/reactions/%F0%9F%94%A8?limit=20"; then
+      [[ $DISCORD_STATUS == 404 ]] || printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$card" "$num" "$name" "$ts" >>"$keep"
+      continue
+    fi
+    if [[ $(jq -r --arg me "$me" 'any(.[]; .id != $me)' <<<"$DISCORD_BODY") != true ]]; then
+      printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$card" "$num" "$name" "$ts" >>"$keep"; continue
+    fi
+    start=$(auction_copy "$card" "$num"); rc=$?
+    if (( rc == 3 )); then
+      cat <&3 >>"$keep"; printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$card" "$num" "$name" "$ts" >>"$keep"; mv "$keep" "$MYTHICS"; return 3
+    fi
+    if (( rc == 0 )); then
+      ok "mythic $name #$num up for auction from $start gems for $AUCTION_HOURS hours"
+      digest_add auction "$name #$num from $start gems"
+      discord_react "$id" %E2%9C%85
+    else
+      discord_react "$id" %E2%9A%A0%EF%B8%8F
+    fi
+  done 3<"$MYTHICS"
+  mv "$keep" "$MYTHICS"
+  return 0
+}
+
 # ---------- safety stop ----------
 
 halt() {
@@ -773,8 +882,7 @@ play_session() {
     jq -r "$JQ_EDITION"'.result.boosters[].cards[] | select(.rarity == "mythic")
       | ["\(.name)\(if edition then " [\(edition)]" else "" end) (\(.series_title // ""))", ((.variant | objects | .image) // .image_url)] | @tsv' <<<"$body" 2>/dev/null |
       while IFS=$'\t' read -r t img; do digest_add mythic "$t" "$img"; done
-    payload=$(loot_payload "$body")
-    [[ -n $payload ]] && discord_send "$payload"
+    pull_alerts "$body"
 
     if (( $(jq -r '.result.paid.gems // 0' <<<"$body") > 0 )); then
       halt "a pack was paid with gems instead of a free booster"; ret=3; break
@@ -1341,9 +1449,7 @@ mission_banner() {
   print_cards "$body"
   printf '%s\t%s\t%s\n' "$(now)" "$(jq -r '[.result.boosters[].cards[].rarity] | join(",")' <<<"$body")" weekly >>"$HISTORY"
   jq -r '.result.boosters[].cards[] | [.card_id, .rarity, .name, (.series_title // "")] | @tsv' <<<"$body" 2>/dev/null | learn_cards
-  local payload
-  payload=$(loot_payload "$body")
-  [[ -n $payload ]] && discord_send "$payload"
+  pull_alerts "$body"
   MISSION_DONE+="${MISSION_DONE:+, }banner pack opened"
 }
 
@@ -1972,6 +2078,7 @@ recap_payload() {
     claimed=$(awk -F'\t' '$2 == "claimed" { print "• " $3 }' "$DIGEST")
     rewards=$(awk -F'\t' '$2 == "rewards" { print "• " $3 }' "$DIGEST")
     fused=$(awk -F'\t' '$2 == "fused" { print "• " $3 }' "$DIGEST")
+    mythics+=$(awk -F'\t' '$2 == "auction" { print "\n🔨 " $3 }' "$DIGEST")
   fi
   streak=$(state_get LOGIN_DAY "")
   market=$(market_line "$d")
@@ -2115,6 +2222,7 @@ cmd_run() {
           log "selling epics and legendaries, $ROUTINE_SELL_MINUTES min at most"
           sell_watch $(( ROUTINE_SELL_MINUTES * 60 )) once; rc=$?
         fi
+        (( rc == 0 )) && { locked mythic_reactions; rc=$?; }
         loop_stop "$rc"
         continue
       fi
@@ -2139,6 +2247,7 @@ cmd_run() {
       sleep "$(rand 5 30)"
       locked claim_missions; rc=$?
     fi
+    (( rc == 0 )) && { locked mythic_reactions; rc=$?; }
     loop_stop "$rc"
   done
 }
@@ -2159,7 +2268,7 @@ restart_service() {
 # when run with sudo, hand the data files back to the owner of the directory
 fix_owner() {
   (( EUID == 0 )) || return 0
-  chown -f "$(stat -c %U:%G "$DIR")" "$SESSION" "$DEVICE" "$PROFILE" "$CONFIG" "$STATE" "$HISTORY" "$DIGEST" "$RARITIES" "$PAUSE" "$HALT" "$LOCK" 2>/dev/null
+  chown -f "$(stat -c %U:%G "$DIR")" "$SESSION" "$DEVICE" "$PROFILE" "$CONFIG" "$STATE" "$HISTORY" "$DIGEST" "$RARITIES" "$MYTHICS" "$PAUSE" "$HALT" "$LOCK" 2>/dev/null
   return 0
 }
 
@@ -2254,6 +2363,13 @@ cmd_profile() {
   restart_service
 }
 
+# sets $1 to $2 in the config file (secrets: webhook, Discord bot token), keeping the other lines
+config_set() {
+  (umask 077; { [[ -f $CONFIG ]] && grep -v "^$1=" "$CONFIG"; [[ -n $2 ]] && printf '%s=%q\n' "$1" "$2"; } >"$CONFIG.tmp")
+  mv "$CONFIG.tmp" "$CONFIG"
+  printf -v "$1" '%s' "$2"
+}
+
 cmd_webhook() {
   local url=${1:-}
   case $url in
@@ -2274,14 +2390,30 @@ EOF
       [[ $HTTP_STATUS == 2* ]] && ok "test message sent"
       ;;
     off)
-      rm -f "$CONFIG"; ok "webhook removed"
+      config_set WEBHOOK ""; ok "webhook removed"
       ;;
     https://discord.com/api/webhooks/* | https://discordapp.com/api/webhooks/* | https://*.discord.com/api/webhooks/*)
-      (umask 077; printf 'WEBHOOK=%q\n' "$url" >"$CONFIG")
-      WEBHOOK=$url
+      config_set WEBHOOK "$url"
       ok "webhook saved, try it with: ${B}oshibot webhook test${R}"
       ;;
     *) die "invalid Discord webhook URL" ;;
+  esac
+}
+
+cmd_bot() {
+  local t=${1:-} c=${2:-}
+  case $t in
+    "")
+      if bot_on; then echo "Discord bot set up for channel $DISCORD_CHANNEL: react 🔨 to a mythic alert to put the card up for auction."
+      else echo "No Discord bot. Usage: oshibot bot <token> <channel id>, or: oshibot bot off"; fi ;;
+    off) config_set DISCORD_BOT_TOKEN ""; config_set DISCORD_CHANNEL ""; ok "Discord bot removed" ;;
+    *)
+      [[ $c =~ ^[0-9]{15,22}$ ]] || die "usage: oshibot bot <token> <channel id>"
+      DISCORD_BOT_TOKEN=$t; DISCORD_CHANNEL=$c
+      discord_api GET "/channels/$c" || die "the bot cannot see channel $c (HTTP $DISCORD_STATUS): invite it to the server, with View Channel, Read Message History and Add Reactions"
+      config_set DISCORD_BOT_TOKEN "$t"; config_set DISCORD_CHANNEL "$c"
+      ok "Discord bot set up on #$(jq -r .name <<<"$DISCORD_BODY")"
+      [[ -n $WEBHOOK ]] || warn "set the webhook of that channel too: oshibot webhook <url>" ;;
   esac
 }
 
@@ -2590,6 +2722,7 @@ cmd_help() {
     ${c}oshibot profile${R}               show your current play style
     ${c}oshibot browser${R}               refresh your browser's identity, keeps the session
     ${c}oshibot webhook${R} test|off      send a test message, or remove the webhook
+    ${c}oshibot bot${R} <token> <channel> Discord bot: react 🔨 to a mythic alert to auction it
 
   ${B}${YEL}SERVICE${R}
     ${c}oshibot uninstall${R}             stop and remove the service
@@ -2614,6 +2747,7 @@ main() {
     packs) cmd_packs ;;
     friend) cmd_friend "$@" ;;
     sell) cmd_sell "$@" ;;
+    bot) cmd_bot "$@" ;;
     fuse) ensure_profile; locked fuse_up ;;
     games) ensure_profile; locked play_games "$@" ;;
     missions) ensure_profile; locked claim_missions ;;
