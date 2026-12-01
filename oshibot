@@ -710,10 +710,6 @@ mythic_reactions() {
     discord_api GET /users/@me || { warn "Discord bot unreachable ($DISCORD_STATUS)"; return 0; }
     me=$(jq -r .id <<<"$DISCORD_BODY"); state_set BOT_ID "$me"
   fi
-  load_browser
-  ensure_session; rc=$?
-  (( rc == 2 )) && return 2
-  (( rc == 1 )) && return 0
   keep=$(mktemp)
   while IFS=$'\t' read -r id card num name ts <&3; do
     (( $(now) - ts > 7 * 86400 )) && continue
@@ -723,6 +719,13 @@ mythic_reactions() {
     fi
     if [[ $(jq -r --arg me "$me" 'any(.[]; .id != $me)' <<<"$DISCORD_BODY") != true ]]; then
       printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$card" "$num" "$name" "$ts" >>"$keep"; continue
+    fi
+    # the site is only reached once you have reacted
+    load_browser
+    ensure_session; rc=$?
+    if (( rc != 0 )); then
+      cat <&3 >>"$keep"; printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$card" "$num" "$name" "$ts" >>"$keep"; mv "$keep" "$MYTHICS"
+      (( rc == 2 )) && return 2; return 0
     fi
     start=$(auction_copy "$card" "$num"); rc=$?
     if (( rc == 3 )); then
@@ -818,6 +821,30 @@ discord_poll() {
   (( rc == 0 )) || return $rc
   auction_results
   quiz_from_discord
+}
+
+# Between sessions: looks at the pending Discord reactions (🔨 on a mythic, 1️⃣ 2️⃣ on the quiz).
+# Only Discord is asked until you react. 0 = ok, 2 = dead session, 3 = safety stop
+discord_watch() {
+  local rc
+  bot_on || return 0
+  [[ -s $MYTHICS || -n $(state_get QUIZ_MSG "") ]] || return 0
+  mythic_reactions; rc=$?
+  (( rc == 0 )) || return $rc
+  quiz_from_discord
+}
+
+# sleeps $1 seconds, checking the Discord reactions every minute
+nap() {
+  local end=$(( $(now) + $1 )) step rc
+  while (( $(now) < end )); do
+    step=$(( end - $(now) )); (( step > 60 )) && step=60
+    sleep "$step"
+    bot_on || continue
+    [[ -s $MYTHICS || -n $(state_get QUIZ_MSG "") ]] || continue
+    locked discord_watch; rc=$?
+    loop_stop "$rc"
+  done
 }
 
 # One message in the Discord channel, edited after each session (an edit sends no notification).
@@ -1507,7 +1534,7 @@ play_quiz() {
       state_set QUIZ_ASKED "$today"
       warn "quiz: not sure (${name:-no candidate}${second:+ or $second}), left for you"
       if bot_on && [[ -n $name && -n $second ]]; then
-        discord_post "$(jq -nc --arg c "\"Who is it?\" needs you today: the anime is **$hint**. React 1️⃣ for **$name** or 2️⃣ for **$second**, oshibot answers at the next session. Or finish it on the site." '{content: $c}')"
+        discord_post "$(jq -nc --arg c "\"Who is it?\" needs you today: the anime is **$hint**. React 1️⃣ for **$name** or 2️⃣ for **$second**, oshibot answers within a minute. Or finish it on the site." '{content: $c}')"
         if [[ -n $DISCORD_MSG ]]; then
           state_set QUIZ_MSG "$DISCORD_MSG"; state_set QUIZ_PICK1 "$name"; state_set QUIZ_PICK2 "$second"
           discord_react "$DISCORD_MSG" 1%EF%B8%8F%E2%83%A3; discord_react "$DISCORD_MSG" 2%EF%B8%8F%E2%83%A3
@@ -2330,7 +2357,7 @@ cmd_run() {
       log "paused until $(date -d "@$pu" '+%a %d %b %H:%M')"
       state_set NEXT "$pu"
       gap=$(( pu - $(now) ))
-      sleep $(( gap < 21600 ? gap : 21600 ))
+      nap $(( gap < 21600 ? gap : 21600 ))
       first=1
       continue
     fi
@@ -2358,7 +2385,7 @@ cmd_run() {
         state_set NEXT "$rat"; state_set NEXT_WHAT routine
         status_message
         log "daily routine at $(date -d "@$rat" '+%a %H:%M') (in $(( (rat - $(now)) / 60 )) min)"
-        sleep $(( rat - $(now) ))
+        nap $(( rat - $(now) ))
         (( $(pause_until) > $(now) )) && continue
         locked daily_routine; rc=$?
         # the stock filled up while waiting for the routine: open it before going on
@@ -2378,7 +2405,7 @@ cmd_run() {
       # do not sleep through the start of tomorrow's routine window
       rat=$(( $(TZ=Europe/Paris date -d "$(paris_day) tomorrow" +%s) + $(hm_to_sec "$ROUTINE_FROM") ))
       if (( target > rat )); then
-        sleep $(( rat - $(now) > 0 ? rat - $(now) : 0 ))
+        nap $(( rat - $(now) > 0 ? rat - $(now) : 0 ))
         continue
       fi
     fi
@@ -2386,7 +2413,7 @@ cmd_run() {
     status_message
     log "next session at $(date -d "@$target" '+%a %H:%M') (in $(( (target - $(now)) / 60 )) min)$( ((SLEEP_MIN > 0)) && echo ", night from $(date -d "@$BED" +%H:%M) to $(date -d "@$WAKE" +%H:%M)")$( ((DAY_FACTOR > 10)) && echo ', light day')"
     gap=$(( target - $(now) ))
-    sleep $(( gap > 0 ? gap : 0 ))
+    nap $(( gap > 0 ? gap : 0 ))
     (( $(pause_until) > $(now) )) && continue
 
     want=$(max_packs)
@@ -2592,7 +2619,8 @@ cmd_open() {
   n=${n:-$(max_packs)}
   (( n >= 1 && n <= max )) || die "pack count must be between 1 and $max"
   ensure_profile
-  locked_session "$n"
+  locked_session "$n" || return $?
+  locked discord_poll
 }
 
 cmd_friend() {
