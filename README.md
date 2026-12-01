@@ -333,7 +333,7 @@ Everything lives next to the script and is ignored by git:
 | `session.json` | Your auth tokens. Treat it like a password. |
 | `device.json` | Browser identity, presence key and device cookies |
 | `profile` | Your schedule and settings |
-| `config` | Discord webhook URL |
+| `config` | Discord webhook URL and bot token |
 | `history.tsv` | One line per opened pack, used by `stats` and the recap |
 | `rarity.tsv` | Rarity and anime of every card the tool has seen, used by the mini-games |
 | `digest.tsv` | Events waiting for the next recap |
