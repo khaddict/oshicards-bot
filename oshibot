@@ -1633,26 +1633,43 @@ mission_wishlist() {
   warn "mission wishlist: no card could be added"; return 1
 }
 
+# $1 = how many messages are still needed: a first one, then short follow-ups a few minutes apart
 mission_chat() {
-  local msg
+  local want=${1:-1} path msg sent=0 i
+  local -a msgs
   if [[ -z $MISSION_FRIEND ]]; then
     warn "mission chat: no friend set (run: oshibot friend <username>)"; return 1
   fi
-  msg=$(shuf -n1 -e "Coucou ! Je t'envoie ce petit message pour ma quête quotidienne 😄" \
-    "Hello, petit message pour valider ma quête du jour, bonne journée !" \
-    "Salut ! C'est pour ma quête quotidienne, j'espère que tes tirages sont bons 🍀" \
-    "Coucou, je passe juste pour ma mission du jour, bon jeu !" \
-    "Hey ! Message de quête quotidienne, désolé pour le spam 😅")
-  visit_page "/$LOCALE/friends/$MISSION_FRIEND"
+  [[ $want =~ ^[1-9][0-9]*$ ]] || want=1
+  (( want > 5 )) && want=5
+  mapfile -t msgs < <(shuf -n1 -e "Coucou ! Je t'envoie ce petit message pour ma quête quotidienne 😄" \
+      "Hello, petit message pour valider ma quête du jour, bonne journée !" \
+      "Salut ! C'est pour ma quête quotidienne, j'espère que tes tirages sont bons 🍀" \
+      "Coucou, je passe juste pour ma mission du jour, bon jeu !" \
+      "Hey ! Message de quête quotidienne, désolé pour le spam 😅"
+    shuf -n $(( want - 1 )) -e "Et toi, des bons tirages en ce moment ?" \
+      "Il m'en faut encore un ou deux pour la quête, désolé 😅" \
+      "Tu as ouvert le calendrier de l'Avent ? 🎄" \
+      "Le tome de la bannière cette semaine est sympa je trouve" \
+      "Bonne soirée en tout cas !" \
+      "Toujours pas de mythique de mon côté aujourd'hui 😭" \
+      "Allez, dernier message promis 😄")
+  path="/$LOCALE/friends/$MISSION_FRIEND"
+  visit_page "$path"
   [[ $PAGE_CODE == 200 ]] || { rm -f "$PAGE_HTML"; warn "mission chat: conversation with $MISSION_FRIEND unreachable ($PAGE_CODE)"; return 1; }
-  idle "$(rand 5 15)"
-  if ! call_action sendChatMessageAction "/$LOCALE/friends/$MISSION_FRIEND" \
-      "$(jq -nc --arg u "$MISSION_FRIEND" --arg m "$msg" '[$u, $m, null, null, null, null]')" "$PAGE_HTML" ||
-      [[ -n $(jq -r '.error // empty' <<<"$ACT_BODY" 2>/dev/null) ]]; then
-    rm -f "$PAGE_HTML"; warn "mission chat: message refused ($(jq -r '.error // empty' <<<"$ACT_BODY" 2>/dev/null))"; return 1
-  fi
+  for ((i = 0; i < ${#msgs[@]}; i++)); do
+    msg=${msgs[i]}
+    (( i == 0 )) && idle "$(rand 5 15)" || idle "$(rand 40 150)"
+    if ! call_action sendChatMessageAction "$path" \
+        "$(jq -nc --arg u "$MISSION_FRIEND" --arg m "$msg" '[$u, $m, null, null, null, null]')" "$PAGE_HTML" ||
+        [[ -n $(jq -r '.error // empty' <<<"$ACT_BODY" 2>/dev/null) ]]; then
+      warn "mission chat: message refused ($(jq -r '.error // empty' <<<"$ACT_BODY" 2>/dev/null))"; break
+    fi
+    sent=$((sent + 1))
+  done
   rm -f "$PAGE_HTML"
-  MISSION_DONE+="${MISSION_DONE:+, }message \"$msg\" sent to $MISSION_FRIEND"
+  (( sent > 0 )) || return 1
+  MISSION_DONE+="${MISSION_DONE:+, }$sent message(s) sent to $MISSION_FRIEND"
 }
 
 mission_auction() {
@@ -1763,6 +1780,7 @@ do_missions() {
     [[ -n $m && " $DO_MISSIONS " == *" $m "* ]] || continue
     case $m in
       recycle) mission_recycle "$left" ;;
+      chat) mission_chat "$left" ;;
       sell) mission_sell "$kind" ;;
       *) "mission_$m" ;;
     esac

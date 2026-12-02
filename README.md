@@ -192,7 +192,7 @@ The site caps the mini-games at 50 gems a day in total, "Who is it?" excepted. "
 |---|---|
 | Open the weekly banner pack (`banner`) | Opens the banner's free pack of the day, never a paid one. |
 | Add a card to your wishlist (`wishlist`) | Wishes a card you do not own yet. |
-| Send a message to a friend (`chat`) | Sends a short friendly message to `MISSION_FRIEND`, and only to them. |
+| Send messages to a friend (`chat`) | Sends as many short friendly messages as the mission asks (1 to 5), a few minutes apart, to `MISSION_FRIEND` and only to them. |
 | Bid on an auction (`auction`) | Places the minimum bid on the cheapest auction, up to `AUCTION_MAX_GEMS`. You may win it and pay. |
 | Sell a card on the market (`sell`) | Lists one duplicate for 48 hours at the site's suggested price, then waits for a buyer. |
 | Exchange duplicates (`exchange`) | Gives 5 common duplicates for 1 random uncommon. |
