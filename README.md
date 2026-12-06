@@ -321,6 +321,10 @@ Everything lives in the `profile` file next to the script. It is plain Bash vari
 
 The schedule settings above them (gaps, night, pauses) are drawn by the preset and commented in the file. Pack session times use the machine's timezone; the routine and the mini-games follow Paris time.
 
+## 🗓️ New seasons
+
+Before each new season the site closes for about 8 hours. `oshibot` reads the closing time from the site's season preview page every night, leaves the site alone from 5 minutes before it until 15 minutes after the reopening, then carries on by itself. `oshibot status` shows the next closing. If the site answers that it is closed at any other time, the session is simply tried again 30 minutes later. The new season's free stock, pass and packs are picked up automatically.
+
 ## 🛑 Safety stop
 
 The tool halts itself, and tells you on Discord, when:

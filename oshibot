@@ -1029,6 +1029,9 @@ play_session() {
     key=$(jq -r '.errorKey // empty' <<<"$HTTP_BODY" 2>/dev/null)
     if [[ $key == stockChanged ]]; then
       log "no free booster available"; break
+    elif [[ $key == *[Cc]losed* ]]; then
+      state_set SITE_CLOSED_UNTIL $(( $(now) + 1800 ))
+      warn "the site is closed ($key), trying again in 30 min"; break
     elif [[ -n $key ]]; then
       stop_or_expired "opening a pack was refused with error \"$key\""; ret=$?; break
     elif ! jq -e .result.boosters >/dev/null 2>&1 <<<"$HTTP_BODY"; then
@@ -2287,9 +2290,41 @@ next_session_at() {
   echo "$target"
 }
 
+# Before each new season the site closes 8 hours. The closing time is read from the site every
+# night; from 5 minutes before it until 15 minutes after the reopening, oshibot leaves the site alone.
+SEASON_CLOSURE=$(( 8 * 3600 ))
+closure_until() {
+  local cs c t
+  cs=$(state_get SITE_CLOSES 0); c=$(state_get SITE_CLOSED_UNTIL 0); t=$(now)
+  if (( cs > 0 && t >= cs - 300 && t < cs + SEASON_CLOSURE + 900 )); then
+    echo $(( cs + SEASON_CLOSURE + 900 ))
+  elif (( c > t )); then
+    echo "$c"
+  else
+    echo 0
+  fi
+}
+
+# reads when the site closes for the next season, from its season preview page
+season_closure_read() {
+  local at
+  visit_page "/$LOCALE/next-season"
+  if [[ $PAGE_CODE == 200 ]]; then
+    at=$(page_stream "$PAGE_HTML" | grep -oiP '"endsAt":"\K[^"]+(?=","label":"[^"]*(ferm|clos|cierr|schlie))' | head -1)
+    if [[ -n $at ]] && at=$(date -d "$at" +%s 2>/dev/null); then
+      [[ $at != "$(state_get SITE_CLOSES 0)" ]] && log "the site closes for the new season on $(date -d "@$at" '+%a %d %b %H:%M'), for about 8 hours"
+      state_set SITE_CLOSES "$at"
+    fi
+  fi
+  rm -f "$PAGE_HTML"
+}
+
+# the end of a pause you asked for, or of a season closure
 pause_until() {
-  local p=0
+  local p=0 c
   [[ -f $PAUSE ]] && p=$(<"$PAUSE")
+  c=$(closure_until)
+  (( c > ${p:-0} )) && p=$c
   echo "${p:-0}"
 }
 
@@ -2399,6 +2434,8 @@ routine_pending() { [[ $(state_get ROUTINE_DONE "") != "$(paris_day)" ]]; }
 daily_routine() {
   local rc=0
   log "${B}daily routine${R}"
+  load_browser
+  ensure_session >/dev/null && season_closure_read
   state_set MISSIONS_DONE_AT 0
   if [[ -n $PLAY_GAMES ]]; then
     play_games; rc=$?
@@ -2437,7 +2474,11 @@ cmd_run() {
     (( $(now) >= WAKE )) && plan_night
     pu=$(pause_until)
     if (( pu > $(now) )); then
-      log "paused until $(date -d "@$pu" '+%a %d %b %H:%M')"
+      if (( $(closure_until) >= pu )); then
+        log "the site is closed for the new season, back at $(date -d "@$pu" '+%a %H:%M')"
+      else
+        log "paused until $(date -d "@$pu" '+%a %d %b %H:%M')"
+      fi
       state_set NEXT "$pu"
       gap=$(( pu - $(now) ))
       nap $(( gap < 21600 ? gap : 21600 ))
@@ -2857,7 +2898,7 @@ cmd_stats() {
 }
 
 cmd_status() {
-  local exp left pu next
+  local exp left pu next cs
   if [[ -f $SESSION ]]; then
     exp=$(jq -r '.expires_at // 0' "$SESSION"); left=$(( exp - $(now) ))
     echo "Session : ${GRN}$(jq -r '.user.email // .user.id' "$SESSION")${R} (token $( ((left > 0)) && echo "valid for $((left / 60)) more min" || echo "due for renewal on next run"), renewed automatically)"
@@ -2886,7 +2927,12 @@ cmd_status() {
   fi
   [[ -f $HALT ]] && echo "${RED}Stopped${R} : $(<"$HALT") (run: oshibot resume)"
   pu=$(pause_until)
-  (( pu > $(now) )) && echo "${YEL}Paused${R}  : until $(date -d "@$pu" '+%a %d %b %H:%M') (run: oshibot resume)"
+  if (( pu > $(now) )); then
+    if (( $(closure_until) >= pu )); then echo "${YEL}Closed${R}  : the site prepares the new season, oshibot is back $(date -d "@$pu" '+%a %d %b %H:%M')"
+    else echo "${YEL}Paused${R}  : until $(date -d "@$pu" '+%a %d %b %H:%M') (run: oshibot resume)"; fi
+  fi
+  cs=$(state_get SITE_CLOSES 0)
+  (( cs > $(now) )) && echo "Season  : the site closes $(date -d "@$cs" '+%a %d %b %H:%M') for about 8 hours, oshibot pauses meanwhile"
   next=$(state_get NEXT 0)
   if [[ -f $UNIT ]] && (( next > $(now) )); then
     echo "Next    : $(state_get NEXT_WHAT session) at $(date -d "@$next" '+%a %H:%M')$( ((SLEEP_MIN > 0)) && echo ", night from $(date -d "@$(state_get BED 0)" +%H:%M) to $(date -d "@$(state_get WAKE 0)" +%H:%M)")$([[ $(state_get LIGHT 0) == 1 ]] && echo ', light day')"
