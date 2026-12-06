@@ -198,7 +198,7 @@ The site caps the mini-games at 50 gems a day in total, "Who is it?" excepted. "
 | Exchange duplicates (`exchange`) | Gives 5 common duplicates for 1 random uncommon. |
 | Recycle duplicates (`recycle`) | Recycles as many duplicates as the mission asks, for gems. |
 | Buy a card on the market (`buy`) | Buys the cheapest listing of a card you do not own yet, else the cheapest one, up to `BUY_MAX_GEMS` (20). |
-| Put a card in a binder (`binder`) | Adds a rare you own a single copy of to your first binder, created ("Favoris") if you have none. The fusion never takes those. |
+| Put a card in a binder (`binder`) | Puts a card in a hidden binder made for the mission, deleted as soon as the mission is claimed. Your own binders are never touched, unless they already fill the free limit: the card then goes in your first one. |
 
 `sell`, `exchange` and `recycle` only touch common and uncommon duplicates numbered above 100. The site already keeps your best copy of each card, your locked copies and copies on sale out of reach. Missions that progress on their own (pulls, new cards, mini-games, quiz) need nothing more.
 

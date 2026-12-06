@@ -1725,20 +1725,23 @@ mission_buy() {
   warn "mission buy: no listing could be bought"; return 1
 }
 
-# puts a card in your first binder (created if you have none): a rare you own a single copy of,
-# so that the fusion never takes it. The next empty slot, or the last one when the binder is full.
+# Puts a card in a hidden binder made for the mission, deleted once the mission is claimed
+# (binder_cleanup). When your binders already fill the free limit, the card goes in your first one.
 mission_binder() {
-  local path="/$LOCALE/profile/edit?tab=binders" html binder copy args
+  local path="/$LOCALE/profile/edit?tab=binders" html binders binder="" copy args
+  binder_cleanup
   visit_page "$path"; html=$PAGE_HTML
   [[ $PAGE_CODE == 200 ]] || { rm -f "$html"; warn "mission binder: profile page unreachable ($PAGE_CODE)"; return 1; }
   sb_rpc my_binders '{}' || { rm -f "$html"; warn "mission binder: binders unreadable (HTTP $HTTP_STATUS)"; return 1; }
-  binder=$(jq -c '.binders[0] // empty' <<<"$HTTP_BODY" 2>/dev/null)
+  binders=$HTTP_BODY
+  [[ $(jq -r '(.binders | length) >= (.limits.binders // 2)' <<<"$binders") == true ]] && binder=$(jq -c '.binders[0]' <<<"$binders")
   sb_rpc trade_my_copies '{"p_rarity":"rare","p_search":null,"p_card_id":null,"p_duplicates":false,"p_with_locked":true,"p_with_listed":false,"p_sort":null,"p_gen":null,"p_limit":120,"p_offset":0}'
   copy=$(jq -r --argjson b "${binder:-null}" '[$b.pages[]?[]? | if type == "object" then .copy_id else . end | numbers] as $in
     | group_by(.card_id) | map(select(length == 1) | .[0] | select(.copy_id as $c | $in | index($c) | not)) | .[].copy_id' <<<"$HTTP_BODY" 2>/dev/null | shuf -n1)
   [[ -n $copy ]] || { rm -f "$html"; warn "mission binder: no card to put in a binder"; return 1; }
   if [[ -z $binder ]]; then
-    args=$(jq -nc --argjson c "$copy" '[null, "Favoris", ([[$c] + [range(8) | null]] + [range(2) | [range(9) | null]]), null, true, ["", "", ""]]')
+    args=$(jq -nc --argjson c "$copy" --argjson n "$(jq '.limits.pages // 3' <<<"$binders")" --argjson k "$(jq '.limits.slots // 9' <<<"$binders")" \
+      '[null, "oshibot", ([[$c] + [range($k - 1) | null]] + [range($n - 1) | [range($k) | null]]), null, false, [range($n) | ""]]')
   else
     args=$(jq -c --argjson c "$copy" '
       (.pages | map(map(if type == "object" then .copy_id else . end))) as $p
@@ -1751,7 +1754,28 @@ mission_binder() {
     rm -f "$html"; warn "mission binder: refused ($(jq -r '.error // empty' <<<"$ACT_BODY" 2>/dev/null))"; return 1
   fi
   rm -f "$html"
-  MISSION_DONE+="${MISSION_DONE:+, }a card put in $([[ -z $binder ]] && echo "a new binder" || echo "your binder")"
+  if [[ -z $binder ]]; then
+    state_set BINDER_TMP "$(jq -r '.id // empty' <<<"$ACT_BODY")"
+    MISSION_DONE+="${MISSION_DONE:+, }a card put in a hidden binder"
+  else
+    MISSION_DONE+="${MISSION_DONE:+, }a card put in your binder"
+  fi
+}
+
+# deletes the binder made for the binder mission, if there is one
+binder_cleanup() {
+  local id path="/$LOCALE/profile/edit?tab=binders" html
+  id=$(state_get BINDER_TMP "")
+  [[ $id =~ ^[0-9]+$ ]] || return 0
+  visit_page "$path"; html=$PAGE_HTML
+  [[ $PAGE_CODE == 200 ]] || { rm -f "$html"; return 0; }
+  idle "$(rand 3 8)"
+  if call_action deleteBinderAction "$path" "[$id]" "$html" && [[ -z $(jq -r '.error // empty' <<<"$ACT_BODY" 2>/dev/null) ]]; then
+    state_set BINDER_TMP ""; log "binder of the mission deleted"
+  else
+    warn "could not delete the binder of the mission ($ACT_STATUS $(jq -r '.error // empty' <<<"$ACT_BODY" 2>/dev/null)), trying again later"
+  fi
+  rm -f "$html"
 }
 
 mission_sell() {
@@ -1933,6 +1957,7 @@ claim_missions() {
     [[ $b =~ ^[0-9]+$ ]] || b=0
     ok "mission claimed: $code, +$g gems$( ((b > 0)) && echo ", +$b bonus booster(s)")"
     [[ $code == *sell* ]] && state_set SELL_LISTED_UNTIL 0
+    [[ $code == *binder* ]] && binder_cleanup
     n=$((n + 1)); gems=$((gems + g)); bonus=$((bonus + b))
   done
   if missions_check_due; then
