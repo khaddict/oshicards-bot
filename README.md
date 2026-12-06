@@ -323,7 +323,7 @@ The schedule settings above them (gaps, night, pauses) are drawn by the preset a
 
 ## 🗓️ New seasons
 
-Before each new season the site closes for about 8 hours. `oshibot` reads the closing time from the site's season preview page every night, leaves the site alone from 5 minutes before it until 15 minutes after the reopening, then carries on by itself. `oshibot status` shows the next closing. If the site answers that it is closed at any other time, the session is simply tried again 30 minutes later. The new season's free stock, pass and packs are picked up automatically.
+Before each new season the site closes for about 8 hours. `oshibot` reads the closing time from the site's season preview page every night, leaves the site alone from 5 minutes before it until 15 minutes after the reopening, then carries on by itself. `oshibot status` shows the next closing. If the site answers that it is closed at any other time, the session is simply tried again 30 minutes later. The new season's free stock, pass and packs are picked up automatically. When the site does not answer at all, as right after a reopening, a pack session is tried again 10 to 20 minutes later, and a mythic auction 5 minutes later, after checking that the first try did not go through.
 
 ## 🛑 Safety stop
 

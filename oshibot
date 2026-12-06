@@ -425,7 +425,7 @@ PAGE_CODE=000
 PAGE_HTML=""
 # loads a page of the site like a browser tab would; $1 = path, default the pack page
 visit_page() {
-  local hdr gems path=${1:-/$LOCALE/open/$SLUG}
+  local hdr gems max path=${1:-/$LOCALE/open/$SLUG}
   hdr=$(mktemp)
   PAGE_HTML=$(mktemp)
   PAGE_CODE=$("$CURL_BIN" -sS -m 30 "${BROWSER[@]}" -H "$(cookie_header)" \
@@ -435,9 +435,11 @@ visit_page() {
     -D "$hdr" -o "$PAGE_HTML" -w '%{http_code}' "$SITE$path" 2>/dev/null) || PAGE_CODE=000
   if [[ $PAGE_CODE == 200 ]]; then
     save_site_cookies "$hdr"
-    # the gem balance shown in the page header
+    # the gem balance and free stock size shown in the page header
     gems=$(grep -oP '\\?"bonus\\?":\d+,\\?"gems\\?":\K\d+' "$PAGE_HTML" | head -1)
     [[ -n $gems ]] && state_set GEMS "$gems"
+    max=$(grep -oP '\\?"free\\?":\d+,\\?"max\\?":\K[1-9]\d*(?=,\\?"bonus)' "$PAGE_HTML" | head -1)
+    [[ -n $max && $max != "$(state_get FREE_MAX "")" ]] && state_set FREE_MAX "$max"
   fi
   rm -f "$hdr"
 }
@@ -685,19 +687,27 @@ pull_alerts() {
 # Prints the start price. 0 = ok, 1 = refused, 3 = safety stop, 4 = market closed, try later
 auction_copy() {
   local card=$1 num=$2 copy value start hours path="/$LOCALE/market?tab=sell" html e
-  sb_rpc trade_my_copies "$(jq -nc --argjson c "$card" '{p_card_id: $c, p_offset: 0, p_limit: 120, p_with_locked: true}')" || return 1
+  sb_rpc my_auctions '{}' || { state_set MARKET_CLOSED_UNTIL $(( $(now) + 300 )); return 4; }
+  # an earlier try may have gone through without an answer
+  start=$(jq -r --argjson c "$card" --argjson n "$num" '[.selling[]? | select(.card_id == $c and .print_no == $n and (.status == "active" or .status == "ending"))] | first | .start_price // empty' <<<"$HTTP_BODY")
+  [[ -n $start ]] && { echo "$start"; return 0; }
+  hours=$(jq -r --argjson h "$AUCTION_HOURS" 'if (.durations // [$h]) | index($h) then $h else (.durations | max) end' <<<"$HTTP_BODY")
+  sb_rpc trade_my_copies "$(jq -nc --argjson c "$card" '{p_card_id: $c, p_offset: 0, p_limit: 120, p_with_locked: true}')" || { state_set MARKET_CLOSED_UNTIL $(( $(now) + 300 )); return 4; }
   read -r copy value < <(jq -r --argjson n "$num" 'map(select(.print_no == $n and .listed == null)) | first // empty | "\(.copy_id) \(.value)"' <<<"$HTTP_BODY")
   [[ -n $copy ]] || { warn "auction: copy N°$num not found, or already on sale" >&2; return 1; }
-  sb_rpc my_auctions '{}' || return 1
-  hours=$(jq -r --argjson h "$AUCTION_HOURS" 'if (.durations // [$h]) | index($h) then $h else (.durations | max) end' <<<"$HTTP_BODY")
-  sb_rpc market_card_summary "$(jq -nc --argjson c "$card" '{p_card_id: $c}')" || return 1
+  sb_rpc market_card_summary "$(jq -nc --argjson c "$card" '{p_card_id: $c}')" || { state_set MARKET_CLOSED_UNTIL $(( $(now) + 300 )); return 4; }
   start=$(jq -r --argjson v "$value" '[.min_allowed // 1, (if (.value_floor_divisor // 0) > 0 then ($v / .value_floor_divisor | ceil) else 0 end)] | max' <<<"$HTTP_BODY")
   visit_page "$path"; html=$PAGE_HTML
   [[ $PAGE_CODE == 403 || $PAGE_CODE == 429 ]] && { rm -f "$html"; halt "the market page answered HTTP $PAGE_CODE"; return 3; }
+  [[ $PAGE_CODE == 200 ]] || { rm -f "$html"; state_set MARKET_CLOSED_UNTIL $(( $(now) + 300 )); return 4; }
   idle "$(rand 3 8)"
   if ! call_action createAuctionAction "$path" "$(jq -nc --argjson i "$copy" --argjson p "$start" --argjson h "$hours" '[$i, $p, $h, null, true]')" "$html"; then
     rm -f "$html"
     [[ $ACT_STATUS == 403 || $ACT_STATUS == 429 ]] && { halt "an auction answered HTTP $ACT_STATUS"; return 3; }
+    if [[ $ACT_STATUS == 000 || $ACT_STATUS == 5* ]]; then
+      state_set MARKET_CLOSED_UNTIL $(( $(now) + 300 ))
+      warn "auction: no answer from the site ($ACT_STATUS), checking again in 5 min" >&2; return 4
+    fi
     warn "auction refused (HTTP $ACT_STATUS)" >&2; return 1
   fi
   rm -f "$html"
@@ -956,9 +966,11 @@ print_cards() {
 
 # one play session: loads the page, then opens up to $1 packs.
 # 0 = ok, 2 = dead session, 3 = safety stop
+RETRY_SOON=0
 play_session() {
   local want=$1 opened=0 i key payload body rc pause next_free fails free bonus list full=0 ret=0
   (( want >= $(max_packs) )) && full=1
+  RETRY_SOON=0
   bonus=$(state_get BONUS 0)
   (( USE_BONUS )) || bonus=0
   if [[ -f $HALT ]]; then
@@ -1001,7 +1013,7 @@ play_session() {
   case $PAGE_CODE in
     200) state_set PAGE_FAILS 0 ;;
     403 | 429) halt "the pack page answered HTTP $PAGE_CODE, the site may be blocking this tool"; return 3 ;;
-    000 | 5*) warn "pack page unreachable ($PAGE_CODE), session postponed"; return 0 ;;
+    000 | 5*) RETRY_SOON=1; warn "pack page unreachable ($PAGE_CODE), session postponed"; return 0 ;;
     *)
       # redirected to the login page or similar: renew the session, give up after 3 tries
       fails=$(( $(state_get PAGE_FAILS 0) + 1 ))
@@ -1031,7 +1043,7 @@ play_session() {
 
     case $HTTP_STATUS in
       200) ;;
-      000 | 5*) warn "server unavailable ($HTTP_STATUS)"; break ;;
+      000 | 5*) RETRY_SOON=1; warn "server unavailable ($HTTP_STATUS)"; break ;;
       403 | 429) halt "opening a pack answered HTTP $HTTP_STATUS, the site may be blocking this tool"; ret=3; break ;;
       *) stop_or_expired "opening a pack answered HTTP $HTTP_STATUS"; ret=$?; break ;;
     esac
@@ -1723,7 +1735,11 @@ mission_buy() {
     [[ -n $row ]] || break
     id=$(jq -r .id <<<"$row"); price=$(jq -r .price <<<"$row"); name=$(jq -r '"\(.name) #\(.print_no)"' <<<"$row")
     idle "$(rand 4 10)"
-    call_action buyListingAction "$path" "[$id, $price]" "$html" || continue
+    if ! call_action buyListingAction "$path" "[$id, $price]" "$html"; then
+      # no answer: it may have gone through, do not buy a second one
+      [[ $ACT_STATUS == 000 || $ACT_STATUS == 5* ]] && break
+      continue
+    fi
     e=$(jq -r 'if .priceChanged then "price changed" else (.error // empty) end' <<<"$ACT_BODY" 2>/dev/null)
     [[ -z $e ]] || { warn "mission buy: $name, $e"; continue; }
     rm -f "$html"
@@ -2534,6 +2550,9 @@ cmd_run() {
       if (( $(rand 1 100) <= SKIP_CHANCE )); then
         gap=$(( gap + $(rand $SKIP_EXTRA_MIN $SKIP_EXTRA_MAX) * 60 ))
       fi
+      # the site did not answer: come back soon instead of waiting a whole gap
+      (( RETRY_SOON )) && gap=$(rand 600 1200)
+      RETRY_SOON=0
     fi
     target=$(next_session_at "$gap")
     if routine_pending; then
