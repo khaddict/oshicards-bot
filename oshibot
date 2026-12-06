@@ -682,7 +682,7 @@ pull_alerts() {
 }
 
 # Puts your copy N°$2 of card $1 up for auction at the lowest start price the site allows.
-# Prints the start price. 0 = ok, 1 = refused, 3 = safety stop
+# Prints the start price. 0 = ok, 1 = refused, 3 = safety stop, 4 = market closed, try later
 auction_copy() {
   local card=$1 num=$2 copy value start hours path="/$LOCALE/market?tab=sell" html e
   sb_rpc trade_my_copies "$(jq -nc --argjson c "$card" '{p_card_id: $c, p_offset: 0, p_limit: 120, p_with_locked: true}')" || return 1
@@ -702,6 +702,10 @@ auction_copy() {
   fi
   rm -f "$html"
   e=$(jq -r '.error // empty' <<<"$ACT_BODY" 2>/dev/null)
+  if [[ $e =~ [Ff]erm|[Cc]los|[Cc]ierr|geschlossen ]]; then
+    state_set MARKET_CLOSED_UNTIL $(( $(now) + 1800 ))
+    warn "auction postponed, the market is closed: $e" >&2; return 4
+  fi
   [[ -n $e ]] && { warn "auction refused: $e" >&2; return 1; }
   echo "$start"
 }
@@ -711,6 +715,8 @@ auction_copy() {
 mythic_reactions() {
   local me id card num name ts keep start rc
   bot_on && [[ -s $MYTHICS ]] || return 0
+  # the market or the site is closed: your 🔨 waits for the reopening
+  (( $(closure_until) > $(now) || $(state_get MARKET_CLOSED_UNTIL 0) > $(now) )) && return 0
   me=$(state_get BOT_ID "")
   if [[ -z $me ]]; then
     discord_api GET /users/@me || { warn "Discord bot unreachable ($DISCORD_STATUS)"; return 0; }
@@ -734,6 +740,9 @@ mythic_reactions() {
       (( rc == 2 )) && return 2; return 0
     fi
     start=$(auction_copy "$card" "$num"); rc=$?
+    if (( rc == 4 )); then
+      cat <&3 >>"$keep"; printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$card" "$num" "$name" "$ts" >>"$keep"; mv "$keep" "$MYTHICS"; return 0
+    fi
     if (( rc == 3 )); then
       cat <&3 >>"$keep"; printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$card" "$num" "$name" "$ts" >>"$keep"; mv "$keep" "$MYTHICS"; return 3
     fi
