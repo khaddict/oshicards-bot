@@ -50,6 +50,8 @@ CLAIM_MISSIONS=0
 DO_MISSIONS=""
 MISSION_FRIEND=""
 AUCTION_MAX_GEMS=50
+BUY_MAX_GEMS=20
+MISSIONS_CHECK_AT="20:00"
 SELL_EPIC_PRICE=20
 SELL_LEGENDARY_PRICE=80
 SELL_HOURS=72
@@ -210,13 +212,17 @@ DAILY_LOGIN=$DAILY_LOGIN
 PLAY_GAMES="$PLAY_GAMES"
 # claim finished missions
 CLAIM_MISSIONS=$CLAIM_MISSIONS
-# missions to do, among: banner wishlist chat auction sell exchange recycle (empty = none).
+# missions to do, among: banner wishlist chat auction sell exchange recycle buy binder (empty = none).
 # sell, exchange and recycle only use common and uncommon duplicates numbered above 100.
 DO_MISSIONS="$DO_MISSIONS"
 # the friend who gets a short message for the "send a message to a friend" mission (see: oshibot friend)
 MISSION_FRIEND="$MISSION_FRIEND"
 # the most gems a bid may engage for the "bid on an auction" mission
 AUCTION_MAX_GEMS=$AUCTION_MAX_GEMS
+# the most gems the "buy a card on the market" mission may spend
+BUY_MAX_GEMS=$BUY_MAX_GEMS
+# from this time (Paris), the missions still open that oshibot cannot finish are posted to Discord, once a day
+MISSIONS_CHECK_AT="$MISSIONS_CHECK_AT"
 # oshibot sell: price in gems of each epic and legendary listed, and how long a listing stays (1, 6, 24, 48 or 72 hours)
 SELL_EPIC_PRICE=$SELL_EPIC_PRICE
 SELL_LEGENDARY_PRICE=$SELL_LEGENDARY_PRICE
@@ -1693,6 +1699,58 @@ mission_auction() {
 }
 
 # $1 = mission kind: market_list only asks for a listing, a sale mission waits for the buyer
+# buys the cheapest listing of a card you do not own yet, else the cheapest one, up to BUY_MAX_GEMS
+mission_buy() {
+  local offers row id price name path="/$LOCALE/market" html e try
+  offers=$(sb_get "market_offers?select=id,price,name,rarity,print_no,owned&is_mine=eq.false&price=lte.$BUY_MAX_GEMS&order=price.asc&limit=40")
+  jq -e 'type == "array" and length > 0' >/dev/null 2>&1 <<<"$offers" || { warn "mission buy: no listing under $BUY_MAX_GEMS gems"; return 1; }
+  visit_page "$path"; html=$PAGE_HTML
+  [[ $PAGE_CODE == 200 ]] || { rm -f "$html"; warn "mission buy: market unreachable ($PAGE_CODE)"; return 1; }
+  for try in 0 1 2; do
+    row=$(jq -c --argjson t "$try" '(map(select(.owned | not)) + map(select(.owned))) | .[$t] // empty' <<<"$offers")
+    [[ -n $row ]] || break
+    id=$(jq -r .id <<<"$row"); price=$(jq -r .price <<<"$row"); name=$(jq -r '"\(.name) #\(.print_no)"' <<<"$row")
+    idle "$(rand 4 10)"
+    call_action buyListingAction "$path" "[$id, $price]" "$html" || continue
+    e=$(jq -r 'if .priceChanged then "price changed" else (.error // empty) end' <<<"$ACT_BODY" 2>/dev/null)
+    [[ -z $e ]] || { warn "mission buy: $name, $e"; continue; }
+    rm -f "$html"
+    MISSION_DONE+="${MISSION_DONE:+, }$name bought for $price gems"
+    return 0
+  done
+  rm -f "$html"
+  warn "mission buy: no listing could be bought"; return 1
+}
+
+# puts a card in your first binder (created if you have none): a rare you own a single copy of,
+# so that the fusion never takes it. The next empty slot, or the last one when the binder is full.
+mission_binder() {
+  local path="/$LOCALE/profile/edit?tab=binders" html binder copy args
+  visit_page "$path"; html=$PAGE_HTML
+  [[ $PAGE_CODE == 200 ]] || { rm -f "$html"; warn "mission binder: profile page unreachable ($PAGE_CODE)"; return 1; }
+  sb_rpc my_binders '{}' || { rm -f "$html"; warn "mission binder: binders unreadable (HTTP $HTTP_STATUS)"; return 1; }
+  binder=$(jq -c '.binders[0] // empty' <<<"$HTTP_BODY" 2>/dev/null)
+  sb_rpc trade_my_copies '{"p_rarity":"rare","p_search":null,"p_card_id":null,"p_duplicates":false,"p_with_locked":true,"p_with_listed":false,"p_sort":null,"p_gen":null,"p_limit":120,"p_offset":0}'
+  copy=$(jq -r --argjson b "${binder:-null}" '[$b.pages[]?[]? | if type == "object" then .copy_id else . end | numbers] as $in
+    | group_by(.card_id) | map(select(length == 1) | .[0] | select(.copy_id as $c | $in | index($c) | not)) | .[].copy_id' <<<"$HTTP_BODY" 2>/dev/null | shuf -n1)
+  [[ -n $copy ]] || { rm -f "$html"; warn "mission binder: no card to put in a binder"; return 1; }
+  if [[ -z $binder ]]; then
+    args=$(jq -nc --argjson c "$copy" '[null, "Favoris", ([[$c] + [range(8) | null]] + [range(2) | [range(9) | null]]), null, true, ["", "", ""]]')
+  else
+    args=$(jq -c --argjson c "$copy" '
+      (.pages | map(map(if type == "object" then .copy_id else . end))) as $p
+      | ([$p | to_entries[] | .key as $i | .value | to_entries[] | select(.value == null) | [$i, .key]] | first) as $free
+      | (if $free then $p | .[$free[0]][$free[1]] = $c else $p | .[-1][-1] = $c end) as $np
+      | [.id, (.name // ""), $np, (.theme // null), (.shown // true), [range($np | length) as $i | (.page_names // [])[$i] // ""]]' <<<"$binder")
+  fi
+  idle "$(rand 4 10)"
+  if ! call_action saveBinderAction "$path" "$args" "$html" || [[ -n $(jq -r '.error // empty' <<<"$ACT_BODY" 2>/dev/null) ]]; then
+    rm -f "$html"; warn "mission binder: refused ($(jq -r '.error // empty' <<<"$ACT_BODY" 2>/dev/null))"; return 1
+  fi
+  rm -f "$html"
+  MISSION_DONE+="${MISSION_DONE:+, }a card put in $([[ -z $binder ]] && echo "a new binder" || echo "your binder")"
+}
+
 mission_sell() {
   local copy card num _r name price list
   # a listing lasts 48 hours: wait for a buyer instead of listing another card
@@ -1763,6 +1821,8 @@ mission_of() {
     banner | wishlist) echo "$1" ;;
     chat | message*) echo chat ;;
     *bid* | auction*) echo auction ;;
+    market_buy | *buy*) echo buy ;;
+    binder*) echo binder ;;
     market_list | *sell*) echo sell ;;
     exchange*) echo exchange ;;
     recycle*) echo recycle ;;
@@ -1796,10 +1856,9 @@ do_missions() {
   return 0
 }
 
-# After the routine: missions still open that the tool will not finish by itself are sent to
+# Every evening (MISSIONS_CHECK_AT): missions still open that the tool will not finish are sent to
 # Discord, so that no message means everything is handled. Missions that progress on their own
 # (pulls, new cards) are skipped, weekly ones and a card waiting for a buyer until their last day.
-ROUTINE_RUN=0
 missions_check() {
   local html=$1 list line period kind name left last todo=""
   list=$(page_stream "$html" | grep -oP '"period":"(daily|weekly)","missions":\[.*?\],"resets_at":"[^"]+"' |
@@ -1873,7 +1932,10 @@ claim_missions() {
     [[ $code == *sell* ]] && state_set SELL_LISTED_UNTIL 0
     n=$((n + 1)); gems=$((gems + g)); bonus=$((bonus + b))
   done
-  (( ROUTINE_RUN )) && missions_check "$html"
+  if missions_check_due; then
+    state_set MISSIONS_CHECKED "$(paris_day)"
+    missions_check "$html"
+  fi
   rm -f "$html"
   sleep "$(rand 5 20)"
   claim_rewards || return $?
@@ -1987,7 +2049,12 @@ claim_rewards() {
 }
 
 missions_on() { (( CLAIM_MISSIONS )) || [[ -n $DO_MISSIONS ]]; }
-missions_due() { missions_on && (( $(now) >= $(state_get MISSIONS_NEXT 0) )); }
+# once a day, from MISSIONS_CHECK_AT (Paris time): the day had time to finish its missions
+missions_check_due() {
+  [[ $(state_get MISSIONS_CHECKED "") != "$(paris_day)" ]] || return 1
+  (( 10#$(TZ=Europe/Paris date -d "@$(now)" +%H%M) >= 10#${MISSIONS_CHECK_AT//:/} ))
+}
+missions_due() { missions_on && { (( $(now) >= $(state_get MISSIONS_NEXT 0) )) || missions_check_due; }; }
 
 # ---------- fusion ----------
 
@@ -2332,14 +2399,12 @@ routine_pending() { [[ $(state_get ROUTINE_DONE "") != "$(paris_day)" ]]; }
 daily_routine() {
   local rc=0
   log "${B}daily routine${R}"
-  ROUTINE_RUN=1
   state_set MISSIONS_DONE_AT 0
   if [[ -n $PLAY_GAMES ]]; then
     play_games; rc=$?
   elif missions_on; then
     claim_missions; rc=$?
   fi
-  ROUTINE_RUN=0
   if (( rc < 2 && FUSE_DUPLICATES )); then
     sleep "$(rand 5 20)"
     fuse_up; rc=$?

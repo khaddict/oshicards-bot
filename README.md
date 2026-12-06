@@ -165,7 +165,7 @@ It runs even during the night break of your preset, and ends with a pack session
 
 ```bash
 PLAY_GAMES="anime rarer memory quiz"
-DO_MISSIONS="banner wishlist chat auction sell exchange recycle"
+DO_MISSIONS="banner wishlist chat auction sell exchange recycle buy binder"
 MISSION_FRIEND="eikosensei"   # pick one with: oshibot friend
 AUCTION_MAX_GEMS=50
 CLAIM_MISSIONS=1              # also claim the other rewards; finished missions are always claimed
@@ -197,12 +197,14 @@ The site caps the mini-games at 50 gems a day in total, "Who is it?" excepted. "
 | Sell a card on the market (`sell`) | Lists one duplicate for 48 hours at the site's suggested price, then waits for a buyer. |
 | Exchange duplicates (`exchange`) | Gives 5 common duplicates for 1 random uncommon. |
 | Recycle duplicates (`recycle`) | Recycles as many duplicates as the mission asks, for gems. |
+| Buy a card on the market (`buy`) | Buys the cheapest listing of a card you do not own yet, else the cheapest one, up to `BUY_MAX_GEMS` (20). |
+| Put a card in a binder (`binder`) | Adds a rare you own a single copy of to your first binder, created ("Favoris") if you have none. The fusion never takes those. |
 
 `sell`, `exchange` and `recycle` only touch common and uncommon duplicates numbered above 100. The site already keeps your best copy of each card, your locked copies and copies on sale out of reach. Missions that progress on their own (pulls, new cards, mini-games, quiz) need nothing more.
 
 ### Missions to check
 
-At the end of the routine, `oshibot` looks at the missions still open. Those it cannot finish, a mission it does not know or one that failed, are posted to Discord in one "Missions to check" message. Daily missions that pulls finish during the day (new cards, epic pulls) are left out. A mini-game or quiz mission still open after the games is reported, unless the quiz already asked for your help. Weekly missions that progress on their own, and a card still waiting for a buyer, are reported on their last day if still open.
+Every evening from `MISSIONS_CHECK_AT` (20:00, Paris time), once the day had time to finish its missions, `oshibot` tries the missions again, then looks at the ones still open. Those it cannot finish, a mission it does not know or one that failed, are posted to Discord in one "Missions to check" message. Daily missions that pulls finish during the day (new cards, epic pulls) are left out. A mini-game or quiz mission still open after the games is reported, unless the quiz already asked for your help. Weekly missions that progress on their own, and a card still waiting for a buyer, are reported on their last day if still open.
 
 **No message means every mission is done or on its way.**
 
@@ -245,7 +247,7 @@ Try either with `oshibot webhook test`.
 |---|---|
 | A card with its art | as soon as it is pulled, for the rarities in `NOTIFY_RARITIES` (legendary and mythic by default) |
 | 🌙 Daily recap | after the nightly routine: yesterday's packs and rarities, mythic pulls, mini-game results, missions done and claimed, rewards, fusions, market sales and gems earned, mythic auctions, gem balance, login streak |
-| ⚠️ Missions to check | after the routine, only when a mission needs you |
+| ⚠️ Missions to check | in the evening (20:00), only when a mission needs you |
 | "Who is it?" needs you | when the quiz picture matches no card clearly enough. With the bot, react 1️⃣ or 2️⃣ to pick one of the two candidates, and oshibot answers at the next session |
 | Stopped, session lost | when the tool stops itself |
 | Service stopped unexpectedly | when the service crashes, at most once every 6 hours |
@@ -301,10 +303,12 @@ Everything lives in the `profile` file next to the script. It is plain Bash vari
 | `USE_BONUS` | `1` | Also open bonus boosters once the free stock is empty |
 | `DAILY_LOGIN` | `1` | Claim the daily login reward |
 | `PLAY_GAMES` | empty | Mini-games of the routine: `anime rarer memory quiz` |
-| `DO_MISSIONS` | empty | Missions to do: `banner wishlist chat auction sell exchange recycle` |
+| `DO_MISSIONS` | empty | Missions to do: `banner wishlist chat auction sell exchange recycle buy binder` |
 | `CLAIM_MISSIONS` | `0` | Claim finished missions and the other rewards (missions alone are also claimed when `DO_MISSIONS` is set) |
 | `MISSION_FRIEND` | empty | Who gets the message of the friend mission |
 | `AUCTION_MAX_GEMS` | `50` | The most gems a mission bid may engage |
+| `BUY_MAX_GEMS` | `20` | The most gems the buy mission may spend |
+| `MISSIONS_CHECK_AT` | `20:00` | When the missions still open are posted to Discord, once a day (Paris time) |
 | `SELL_EPIC_PRICE`, `SELL_LEGENDARY_PRICE` | `20`, `80` | Prices of `oshibot sell`, in gems |
 | `SELL_HOURS` | `72` | How long a listing of `oshibot sell` stays: 1, 6, 24, 48 or 72 hours |
 | `FUSE_DUPLICATES` | `0` | `1` = the nightly routine fuses duplicates up to epics |
