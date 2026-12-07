@@ -178,12 +178,10 @@ CLAIM_MISSIONS=1              # also claim the other rewards; finished missions 
 | Mystery anime (`anime`) | The site shows a character. Its card page on the site names its anime, which is the answer. | up to 30 gems |
 | Rarer? (`rarer`) | Uses the rarity of cards already seen, else the character's popularity on AniList. One wrong answer ends the game. | 3 gems per correct answer |
 | Memory pairs (`memory`) | Nothing is revealed before a card is flipped, so it remembers every card seen and never flips a known pair wrong. | 25 gems in 8 moves or fewer, 15 up to 11, 10 beyond |
-| Planche (`planche`) | A picture cut in nine shuffled tiles. It compares the edges of the tiles to put them back in order, and uses the tiles confirmed by each check. | 20 gems when solved at the first check, less at the second and third |
+| Scrambled page (`planche`) | A picture cut in nine shuffled tiles. It compares the edges of the tiles to put them back in order, and uses the tiles confirmed by each check. | 20 gems when solved at the first check, less at the second and third |
 | Who is it? (`quiz`) | Two throwaway guesses reveal the anime. The pixelated picture is then compared with the pictures of that anime's cards. | up to 50 gems, on top of the daily cap |
 
-The site pays 50 gems a day at most for all these games together (the quiz comes on top), and each first game of the day also gives 5 season pass points, up to 20. A game left unfinished is taken up again during the day.
-
-The site caps the mini-games at 50 gems a day in total, "Who is it?" excepted. "Scrambled page", "Daily dungeon" and the multiplayer games are not played.
+The site caps the mini-games at 50 gems a day in total, "Who is it?" excepted. The first game of the day in each also gives 5 season pass points, up to 20. A game left unfinished is taken up again during the day. "Daily dungeon" and the multiplayer games are not played.
 
 **About "Who is it?".** Its reward grows with your daily streak (5 gems a day, up to 50), and a missed day resets the streak. So the last guess is only sent when one card clearly stands out. Otherwise you get the anime and the two best candidates on Discord, and you finish it yourself. Wrong guesses do not lower the reward.
 
