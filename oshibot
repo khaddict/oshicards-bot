@@ -1166,6 +1166,13 @@ anilist_favs() {
     | "\(first($c[] | select(.id == $a) | .favourites) // "") \(first($c[] | select(.id == $b) | .favourites) // "")"' <<<"$out" 2>/dev/null
 }
 
+# The site's own cards (season 2 and later) have no AniList id: looks one up in the site's card list
+# by name $1 and image $2. Prints "rarity<TAB>anime"
+site_card() {
+  sb_rpc collection_page "$(jq -nc --arg n "$1" '{p_filter: "all", p_search: $n, p_rarity: null, p_offset: 0, p_limit: 20}')" || return 1
+  jq -r --arg u "$2" 'map(select(.image_url == $u)) | first // empty | [.rarity, (.series_title // "")] | @tsv' <<<"$HTTP_BODY" 2>/dev/null
+}
+
 # the anime of card $1, as the site names it: from the local file, else from the card's page
 series_of() {
   local id=$1 title
@@ -1273,11 +1280,15 @@ game_rarer() {
       pick=0; (( rb == 6 )) && pick=1
     else
       [[ -n $ida && -n $idb ]] && read -r fa fb < <(anilist_favs "$ida" "$idb")
-      if [[ ! $fa =~ ^[0-9]+$ || ! $fb =~ ^[0-9]+$ ]]; then
-        warn "rarer: popularity unknown for this pair, game left for later"; return 0
+      if [[ $fa =~ ^[0-9]+$ && $fb =~ ^[0-9]+$ ]]; then
+        how="$fa vs $fb favourites"
+        pick=0; (( fb > fa )) && pick=1
+      else
+        ra=$(rarity_rank "$(site_card "$(pj '.cards[0].name')" "$(pj '.cards[0].image_url')" | cut -f1)")
+        rb=$(rarity_rank "$(site_card "$(pj '.cards[1].name')" "$(pj '.cards[1].image_url')" | cut -f1)")
+        how="site rarities"; (( ra == rb || ra == 0 || rb == 0 )) && how="a guess"
+        pick=0; (( rb > ra )) && pick=1
       fi
-      how="$fa vs $fb favourites"
-      pick=0; (( fb > fa )) && pick=1
     fi
     names="$(pj '.cards | map(.name) | join(" vs ")'), picked $(pj ".cards[$pick].name")"
     idle "$(rand 1 5)"
@@ -1295,7 +1306,11 @@ game_anime() {
     n=$(pj '.clues | length')
     id=$(card_id_of "$(pj ".clues[$((n - 1))].image_url // \"\"")")
     title=""
-    [[ -n $id ]] && title=$(series_of "$id")
+    if [[ -n $id ]]; then
+      title=$(series_of "$id")
+    else
+      title=$(site_card "$(pj ".clues[$((n - 1))].name // \"\"")" "$(pj ".clues[$((n - 1))].image_url // \"\"")" | cut -f2)
+    fi
     answer=$title
     # an answer already refused is not tried twice: ask for the next clue instead
     [[ -n $answer ]] && pj '.log // [] | .[]' | grep -qixF -- "$answer" && answer=""
@@ -1617,12 +1632,13 @@ play_quiz() {
     visit_page "/$LOCALE/anime/$slug"
     html=$PAGE_HTML
     if [[ $PAGE_CODE == 200 ]]; then
-      grep -oP '<a class="group relative block" aria-label="[^"]*" href="/[a-z]{2}/card/\d+">.*?</a>' "$html" |
+      grep -oP '<a class="group relative block" aria-label="[^"]*" href="/[a-z]{2}/card/-?\d+">.*?</a>' "$html" |
         awk '!seen[$0]++' | while IFS= read -r a; do
           local id nm src
-          id=$(grep -oP 'href="/[a-z]{2}/card/\K\d+' <<<"$a")
+          id=$(grep -oP 'href="/[a-z]{2}/card/\K-?\d+' <<<"$a")
           nm=$(grep -oP 'aria-label="\K[^"]*' <<<"$a")
           src=$(grep -oP '<img[^>]*src="\K[^"]+' <<<"$a" | head -1)
+          [[ $src == /* ]] && src=$SITE$src
           [[ -n $src && ! -s $dir/$id ]] || continue
           "$CURL_BIN" -sS -m 20 "${BROWSER[@]}" -H "Referer: $SITE/$LOCALE/anime/$slug" -o "$dir/$id" "$src" 2>/dev/null &&
             printf '%s\t%s\n' "$nm" "$dir/$id"
@@ -2182,6 +2198,15 @@ missions_check_due() {
   [[ $(state_get MISSIONS_CHECKED "") != "$(paris_day)" ]] || return 1
   (( 10#$(TZ=Europe/Paris date -d "@$(now)" +%H%M) >= 10#${MISSIONS_CHECK_AT//:/} ))
 }
+# a game of PLAY_GAMES was left unfinished today, after the routine
+games_left() {
+  local g
+  routine_pending && return 1
+  for g in $PLAY_GAMES; do
+    [[ $(state_get "GAME_${g}_DAY" "") == "$(paris_day)" ]] || return 0
+  done
+  return 1
+}
 missions_due() { missions_on && { (( $(now) >= $(state_get MISSIONS_NEXT 0) )) || missions_check_due; }; }
 
 # ---------- fusion ----------
@@ -2686,7 +2711,8 @@ cmd_run() {
     locked_session "$want"; rc=$?
     if (( rc == 0 )) && missions_due; then
       sleep "$(rand 5 30)"
-      locked claim_missions; rc=$?
+      if games_left; then locked play_games; else locked claim_missions; fi
+      rc=$?
     fi
     (( rc == 0 )) && { locked discord_poll; rc=$?; }
     loop_stop "$rc"

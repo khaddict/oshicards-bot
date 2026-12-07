@@ -181,6 +181,8 @@ CLAIM_MISSIONS=1              # also claim the other rewards; finished missions 
 | Planche (`planche`) | A picture cut in nine shuffled tiles. It compares the edges of the tiles to put them back in order, and uses the tiles confirmed by each check. | 20 gems when solved at the first check, less at the second and third |
 | Who is it? (`quiz`) | Two throwaway guesses reveal the anime. The pixelated picture is then compared with the pictures of that anime's cards. | up to 50 gems, on top of the daily cap |
 
+The site pays 50 gems a day at most for all these games together (the quiz comes on top), and each first game of the day also gives 5 season pass points, up to 20. A game left unfinished is taken up again during the day.
+
 The site caps the mini-games at 50 gems a day in total, "Who is it?" excepted. "Scrambled page", "Daily dungeon" and the multiplayer games are not played.
 
 **About "Who is it?".** Its reward grows with your daily streak (5 gems a day, up to 50), and a missed day resets the streak. So the last guess is only sent when one card clearly stands out. Otherwise you get the anime and the two best candidates on Discord, and you finish it yourself. Wrong guesses do not lower the reward.
