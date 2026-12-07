@@ -684,13 +684,17 @@ pull_alerts() {
 }
 
 # Puts your copy N°$2 of card $1 up for auction at the lowest start price the site allows.
-# Prints the start price. 0 = ok, 1 = refused, 3 = safety stop, 4 = market closed, try later
+# Prints the start price. 0 = ok, 1 = refused, 3 = safety stop, 4 = market closed or full, try later
 auction_copy() {
   local card=$1 num=$2 copy value start hours path="/$LOCALE/market?tab=sell" html e
   sb_rpc my_auctions '{}' || { state_set MARKET_CLOSED_UNTIL $(( $(now) + 300 )); return 4; }
   # an earlier try may have gone through without an answer
   start=$(jq -r --argjson c "$card" --argjson n "$num" '[.selling[]? | select(.card_id == $c and .print_no == $n and (.status == "active" or .status == "ending"))] | first | .start_price // empty' <<<"$HTTP_BODY")
   [[ -n $start ]] && { echo "$start"; return 0; }
+  if [[ $(jq -r '([.selling[]? | select(.status == "active" or .status == "ending")] | length) >= (.max_active // 5)' <<<"$HTTP_BODY") == true ]]; then
+    state_set MARKET_CLOSED_UNTIL $(( $(now) + 600 ))
+    log "auction: all your auction slots are taken, trying again in 10 min" >&2; return 4
+  fi
   hours=$(jq -r --argjson h "$AUCTION_HOURS" 'if (.durations // [$h]) | index($h) then $h else (.durations | max) end' <<<"$HTTP_BODY")
   sb_rpc trade_my_copies "$(jq -nc --argjson c "$card" '{p_card_id: $c, p_offset: 0, p_limit: 120, p_with_locked: true}')" || { state_set MARKET_CLOSED_UNTIL $(( $(now) + 300 )); return 4; }
   read -r copy value < <(jq -r --argjson n "$num" 'map(select(.print_no == $n and .listed == null)) | first // empty | "\(.copy_id) \(.value)"' <<<"$HTTP_BODY")

@@ -257,7 +257,7 @@ Try either with `oshibot webhook test`.
 
 ### 🔨 Auction a mythic from Discord
 
-With the Discord bot, each mythic alert comes with a 🔨 reaction. Click it, and within a minute the card goes up for auction at the lowest start price the site allows, for `AUCTION_HOURS` hours (24). The bot then adds ✅ to the alert, or ⚠️ when the site refuses (the site allows 5 auctions at a time). Once the auction is over, the recap gives the price, and the alert gets 💰, or ↩️ when nobody bid and the card is back in your collection. Without your 🔨, the mythic stays in your collection. Alerts are forgotten after 7 days. Mythics are never sold or fused otherwise.
+With the Discord bot, each mythic alert comes with a 🔨 reaction. Click it, and within a minute the card goes up for auction at the lowest start price the site allows, for `AUCTION_HOURS` hours (24). The bot then adds ✅ to the alert, or ⚠️ when the site refuses. The site allows 5 auctions at a time: when they are all running, or the market is closed, your 🔨 waits. Once the auction is over, the recap gives the price, and the alert gets 💰, or ↩️ when nobody bid and the card is back in your collection. Without your 🔨, the mythic stays in your collection. Alerts are forgotten after 7 days. Mythics are never sold or fused otherwise.
 
 To set it up:
 
