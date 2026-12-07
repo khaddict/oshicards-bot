@@ -45,14 +45,14 @@
 - 🎮 **Four play styles.** `chill`, `regular`, `grinder` or `nonstop`, depending on how many packs you want and how much you want to stand out.
 - 🪪 **Looks like your browser.** Copies your user agent and language, loads the pages before acting, keeps the site's device cookies and sends the same presence heartbeat as the web app.
 - 🔄 **Self-renewing session.** Paste your cookie once. The access token is renewed automatically from then on.
-- 🌙 **Nightly routine (opt-in).** Between 00:01 and 01:00, plays four mini-games, does and claims the daily and weekly missions, claims the other rewards (advent calendar included), fuses duplicates up to epics, lists the day's epics and legendaries, then posts a recap.
+- 🌙 **Nightly routine (opt-in).** Between 00:01 and 01:00, plays five mini-games, does and claims the daily and weekly missions, claims the other rewards (advent calendar included), fuses duplicates up to epics, lists the day's epics and legendaries, then posts a recap.
 - 💰 **Selling.** `oshibot sell` lists your epics and legendaries numbered above 100 at fixed prices, refills the market as cards sell, and takes a player's buy order when it pays more. `oshibot fuse` turns common, uncommon and rare duplicates into epics.
 - 🔔 **Quiet Discord.** Mythic pulls with the card art, alerts when the tool stops or needs you, and one recap a night. With a Discord bot, react 🔨 to auction a mythic, answer the quiz with 1️⃣ or 2️⃣, and keep a live status message.
 - 🛑 **Safety stop.** If the site answers anything unexpected, the tool stops and alerts you instead of insisting.
 
 ## 📋 Requirements
 
-Linux with `bash` 4.2+, `curl`, `jq`, GNU coreutils, GNU `grep` and `flock` (util-linux). All of them ship with common distributions, except sometimes `jq`. The "Who is it?" quiz also needs Python 3 with Pillow (`apt install python3-pil`). `systemd` is only needed for the background service.
+Linux with `bash` 4.2+, `curl`, `jq`, GNU coreutils, GNU `grep` and `flock` (util-linux). All of them ship with common distributions, except sometimes `jq`. The "Who is it?" quiz and the planche game also need Python 3 with Pillow (`apt install python3-pil`). `systemd` is only needed for the background service.
 
 ## 🚀 Quick start
 
@@ -164,7 +164,7 @@ Every night, at a random time between `ROUTINE_FROM` and `ROUTINE_TO` (00:01 and
 It runs even during the night break of your preset, and ends with a pack session that opens the whole stock, which filled up while waiting for it. `oshibot routine` runs it right away. During the day, missions are still checked and claimed every two to four hours, after a pack session.
 
 ```bash
-PLAY_GAMES="anime rarer memory quiz"
+PLAY_GAMES="anime rarer memory planche quiz"
 DO_MISSIONS="banner wishlist chat auction sell exchange recycle buy binder"
 MISSION_FRIEND="eikosensei"   # pick one with: oshibot friend
 AUCTION_MAX_GEMS=50
@@ -178,6 +178,7 @@ CLAIM_MISSIONS=1              # also claim the other rewards; finished missions 
 | Mystery anime (`anime`) | The site shows a character. Its card page on the site names its anime, which is the answer. | up to 30 gems |
 | Rarer? (`rarer`) | Uses the rarity of cards already seen, else the character's popularity on AniList. One wrong answer ends the game. | 3 gems per correct answer |
 | Memory pairs (`memory`) | Nothing is revealed before a card is flipped, so it remembers every card seen and never flips a known pair wrong. | 25 gems in 8 moves or fewer, 15 up to 11, 10 beyond |
+| Planche (`planche`) | A picture cut in nine shuffled tiles. It compares the edges of the tiles to put them back in order, and uses the tiles confirmed by each check. | 20 gems when solved at the first check, less at the second and third |
 | Who is it? (`quiz`) | Two throwaway guesses reveal the anime. The pixelated picture is then compared with the pictures of that anime's cards. | up to 50 gems, on top of the daily cap |
 
 The site caps the mini-games at 50 gems a day in total, "Who is it?" excepted. "Scrambled page", "Daily dungeon" and the multiplayer games are not played.
@@ -302,7 +303,7 @@ Everything lives in the `profile` file next to the script. It is plain Bash vari
 | `PACKS` | `standard` | Packs to open, in order of preference |
 | `USE_BONUS` | `1` | Also open bonus boosters once the free stock is empty |
 | `DAILY_LOGIN` | `1` | Claim the daily login reward |
-| `PLAY_GAMES` | empty | Mini-games of the routine: `anime rarer memory quiz` |
+| `PLAY_GAMES` | empty | Mini-games of the routine: `anime rarer memory planche quiz` |
 | `DO_MISSIONS` | empty | Missions to do: `banner wishlist chat auction sell exchange recycle buy binder` |
 | `CLAIM_MISSIONS` | `0` | Claim finished missions and the other rewards (missions alone are also claimed when `DO_MISSIONS` is set) |
 | `MISSION_FRIEND` | empty | Who gets the message of the friend mission |

@@ -207,8 +207,8 @@ NOTIFY_RARITIES='$NOTIFY_RARITIES'
 USE_BONUS=$USE_BONUS
 # claim the daily login reward, as the site does from every page it loads
 DAILY_LOGIN=$DAILY_LOGIN
-# daily mini-games to play, among: anime rarer memory quiz (empty = none).
-# quiz needs Pillow (Debian: apt install python3-pil)
+# daily mini-games to play, among: anime rarer memory planche quiz (empty = none).
+# planche and quiz need Pillow (Debian: apt install python3-pil)
 PLAY_GAMES="$PLAY_GAMES"
 # claim finished missions
 CLAIM_MISSIONS=$CLAIM_MISSIONS
@@ -1369,11 +1369,82 @@ game_memory() {
   log "memory: $(pj '"\(.found // [] | length / 2 | floor) pairs found in \(.moves // .step) moves"')"
 }
 
+# Puts the 9 tiles of folder $1 (files 0 to 8) back in order by comparing their edges.
+# $2 = JSON {"fixed": {position: tile}, "bad": [[position, tile]]}. Prints the tiles by position: "4,0,7,..."
+planche_solve() {
+  python3 -I - "$1" "$2" <<'PY'
+import sys, json
+from PIL import Image
+N = 3
+know = json.loads(sys.argv[2])
+fixed = {int(k): v for k, v in know["fixed"].items()}
+bad = {tuple(b) for b in know["bad"]}
+tiles = [Image.open(f"{sys.argv[1]}/{i}").convert("RGB") for i in range(N * N)]
+w, h = tiles[0].size
+px = [t.resize((w, h)).load() for t in tiles]
+def line(p, side, depth):
+    if side == "r": return [p[w - 1 - depth, y] for y in range(h)]
+    if side == "l": return [p[depth, y] for y in range(h)]
+    if side == "b": return [p[x, h - 1 - depth] for x in range(w)]
+    return [p[x, depth] for x in range(w)]
+# each edge is extended by its own slope and compared with the other tile's edge
+def cost(a, sa, b, sb):
+    a0, a1, b0, b1 = line(px[a], sa, 0), line(px[a], sa, 1), line(px[b], sb, 0), line(px[b], sb, 1)
+    t = 0
+    for p, q, r, s in zip(a0, a1, b0, b1):
+        for c in range(3):
+            t += abs(p[c] - r[c]) + abs(2 * p[c] - q[c] - r[c]) / 2 + abs(2 * r[c] - s[c] - p[c]) / 2
+    return t / len(a0)
+R = [[cost(a, "r", b, "l") if a != b else 0 for b in range(N * N)] for a in range(N * N)]
+D = [[cost(a, "b", b, "t") if a != b else 0 for b in range(N * N)] for a in range(N * N)]
+best = [float("inf"), None]
+def place(pos, used, cur, c):
+    if c >= best[0]: return
+    if pos == N * N:
+        best[:] = [c, cur[:]]; return
+    for t in ([fixed[pos]] if pos in fixed else range(N * N)):
+        if t in used or (pos, t) in bad or (pos not in fixed and t in fixed.values()): continue
+        d = (R[cur[pos - 1]][t] if pos % N else 0) + (D[cur[pos - N]][t] if pos >= N else 0)
+        place(pos + 1, used | {t}, cur + [t], c + d)
+place(0, frozenset(), [], 0)
+if not best[1]: sys.exit(1)
+print(",".join(map(str, best[1])))
+PY
+}
+
+# "Planche": a picture cut in nine shuffled tiles, three checks to put it back in order
+game_planche() {
+  local dir i id order know
+  if [[ $(pj '.grid // 3') != 3 ]] || ! python3 -I -c 'import PIL' 2>/dev/null; then
+    warn "planche: Pillow is missing (apt install python3-pil) or the grid changed, skipped"; return 0
+  fi
+  id=$(pj .id); dir=$(mktemp -d)
+  for i in 0 1 2 3 4 5 6 7 8; do
+    "$CURL_BIN" -sS -f -m 20 "${BROWSER[@]}" -H "$(cookie_header)" -H "Referer: $SITE$G_PATH" --compressed \
+      -o "$dir/$i" "$SITE/api/games/tile?play=$id&t=$i" 2>/dev/null || { rm -rf "$dir"; warn "planche: tiles unreadable, game left for later"; return 0; }
+  done
+  # a game left halfway: keep the tiles already in place
+  know=$(jq -c '(.arrangement // []) as $a | {fixed: ([.ok[]? | {(tostring): $a[.]}] | add // {}), bad: []}' <<<"$G_PLAY")
+  for i in 1 2 3; do
+    [[ $(pj .finished) == true ]] && break
+    order=$(planche_solve "$dir" "$know" 2>/dev/null) || { warn "planche: could not solve it, game left for later"; break; }
+    idle "$(rand 12 30)"
+    game_answer "$order" || break
+    log "planche, check $i: $(pj 'if .finished and .won then "solved" else "\(.ok // [] | length)/9 tiles in place" end')"
+    know=$(jq -c --argjson ok "$(jq -c '.ok // []' <<<"$G_PLAY")" --arg o "$order" '($o | split(",") | map(tonumber)) as $a
+      | .fixed = ([$ok[] | {(tostring): $a[.]}] | add // {})
+      | .bad += [range(9) | select(. as $p | $ok | index($p) | not) | [., $a[.]]]' <<<"$know")
+  done
+  rm -rf "$dir"
+  pj '.card // empty | select(.rarity != null) | [.card_id, .rarity, .name, (.series_title // "")] | @tsv' | learn_cards
+}
+
 game_result() {
   case $1 in
     rarer) pj '"\(.score // 0)/\(.rounds // 10), +\(.gems // 0) gems"' ;;
     anime) pj '(if .won then "found at clue \((.step // 0) + 1)" else "missed" end) + ", +\(.gems // 0) gems"' ;;
     memory) pj '"\(.moves // .step) moves, +\(.gems // 0) gems"' ;;
+    planche) pj '(if .won then "solved at check \(.step // 1)" else "missed" end) + ", +\(.gems // 0) gems"' ;;
   esac
 }
 
@@ -1405,8 +1476,8 @@ play_games() {
   for a in "$@"; do
     case $a in
       free) free=free ;;
-      anime | rarer | memory | quiz) list+=("$a") ;;
-      *) die "unknown game: $a (anime, rarer, memory or quiz)" ;;
+      anime | rarer | memory | planche | quiz) list+=("$a") ;;
+      *) die "unknown game: $a (anime, rarer, memory, planche or quiz)" ;;
     esac
   done
   (( ${#list[@]} )) || read -r -a list <<<"${PLAY_GAMES:-anime rarer memory}"
@@ -1927,7 +1998,7 @@ missions_check() {
       pull_* | new* | open* | volume* | login*)
         # packs keep them moving: daily ones finish during the day
         [[ $period == weekly && $last == true ]] || continue ;;
-      games* | quiz* | memory* | anime* | rarer*)
+      games* | quiz* | memory* | anime* | rarer* | planche*)
         [[ $period == weekly && $last != true ]] && continue
         # the quiz already asked for help on Discord
         [[ $kind == quiz* && $(state_get QUIZ_ASKED "") == "$(paris_day)" ]] && continue ;;
@@ -2416,7 +2487,7 @@ recap_payload() {
     [[ $(state_get "GAME_${g}_DAY" "") == "$(paris_day)" ]] || continue
     r=$(state_get "GAME_${g}_RESULT" "")
     case $g in
-      anime) g="Mystery anime" ;; rarer) g="Rarer?" ;; memory) g="Memory pairs" ;; quiz) g="Who is it?" ;;
+      anime) g="Mystery anime" ;; rarer) g="Rarer?" ;; memory) g="Memory pairs" ;; planche) g="Planche" ;; quiz) g="Who is it?" ;;
     esac
     games+="**$g** · $r"$'\n'
   done
@@ -3101,7 +3172,7 @@ cmd_help() {
     ${c}oshibot stats${R}                 packs and rarities over the last 7 days
     ${c}oshibot open${R} [n] [pack]       play one session now (whole free stock, or n packs)
     ${c}oshibot packs${R}                 list the site's packs and which ones you open
-    ${c}oshibot games${R} [name...]       play today's mini-games now: anime, rarer, memory, quiz
+    ${c}oshibot games${R} [name...]       play today's mini-games now: anime, rarer, memory, planche, quiz
     ${c}oshibot missions${R}              do and claim the missions
     ${c}oshibot routine${R}               run the nightly routine now: games, missions, rewards, recap
     ${c}oshibot recap${R} [preview]       post the daily recap now, or just print it
