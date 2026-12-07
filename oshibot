@@ -21,6 +21,7 @@ HALT="$DIR/halted"
 RARITIES="$DIR/rarity.tsv"
 MYTHICS="$DIR/mythics.tsv"
 AUCTIONS="$DIR/auctions.tsv"
+SALES="$DIR/sales.tsv"
 LOCK="$DIR/.lock"
 
 REF="dxfbhiodyzhizffghkoi"
@@ -93,9 +94,13 @@ state_get() {
   echo "${v:-$2}"
 }
 
+# one writer at a time: a command run by hand and the service share this file
 state_set() {
-  { [[ -f $STATE ]] && grep -v "^$1=" "$STATE"; echo "$1=$2"; } >"$STATE.tmp"
-  mv "$STATE.tmp" "$STATE"
+  (
+    flock 8
+    { [[ -f $STATE ]] && grep -v "^$1=" "$STATE"; echo "$1=$2"; } >"$STATE.tmp"
+    mv "$STATE.tmp" "$STATE"
+  ) 8<"$DIR"
 }
 
 # stock size and refill rate of this account, learned from the site's answers
@@ -1103,9 +1108,10 @@ play_session() {
   return $ret
 }
 
+LOCK_WAIT=600
 locked() {
   exec 9>"$LOCK"
-  flock -w 600 9 || die "another session is already running"
+  flock -w "$LOCK_WAIT" 9 || die "another session is already running"
   "$@"; local rc=$?
   flock -u 9
   return $rc
@@ -2257,6 +2263,17 @@ fuse_up() {
 
 # ---------- bulk selling ----------
 
+# Keeps the sales listed in a market_my_activity answer ($1), since the site only shows the last 50:
+# "id<TAB>epoch<TAB>gems received", for 3 days
+sales_note() {
+  {
+    [[ -f $SALES ]] && cat "$SALES"
+    jq -r '.sales[]? | select(.status == "sold" and .closed_at)
+      | [.id, (.closed_at | sub("\\.[0-9]+"; "") | sub("[+]00:00$"; "Z") | fromdateiso8601), (.received // 0)] | @tsv' <<<"$1" 2>/dev/null
+  } | awk -F'\t' -v min=$(( $(now) - 3 * 86400 )) '$2 >= min && !seen[$1]++' >"$SALES.tmp"
+  mv "$SALES.tmp" "$SALES"
+}
+
 # every copy of rarity $1, locked and listed ones included, as one JSON array
 my_copies() {
   local off=0 all='[]' page
@@ -2283,6 +2300,7 @@ sell_plan() {
   ensure_session; rc=$?
   (( rc == 0 )) || return $(( rc == 2 ? 2 : 1 ))
   sb_rpc market_my_activity '{}' || { err "market unreachable (HTTP $HTTP_STATUS)"; return 1; }
+  sales_note "$HTTP_BODY"
   SELL_MAX=$(jq -r '.max_active // 0' <<<"$HTTP_BODY")
   SELL_SLOTS=$(jq -r '(.max_active // 0) - (.active_count // 0)' <<<"$HTTP_BODY")
   sb_rpc my_locked_copies '{}' || { err "locked copies unreadable (HTTP $HTTP_STATUS)"; return 1; }
@@ -2489,16 +2507,13 @@ pause_until() {
   echo "${p:-0}"
 }
 
-# "N sold, +G gems" for Paris day $1: market sales (the site keeps the last 50) and buy order sales
+# "N sold, +G gems" for Paris day $1: market sales and buy order sales
 market_line() {
   local start end n=0 g=0 on og
   start=$(TZ=Europe/Paris date -d "$1 00:00" +%s); end=$(TZ=Europe/Paris date -d "$1 + 1 day 00:00" +%s)
   load_browser
-  if ensure_session >/dev/null 2>&1 && sb_rpc market_my_activity '{}'; then
-    read -r n g < <(jq -r --argjson s "$start" --argjson e "$end" '[.sales[]? | select(.status == "sold" and .closed_at)
-      | select((.closed_at | sub("\\.[0-9]+"; "") | sub("[+]00:00$"; "Z") | fromdateiso8601) as $t | $t >= $s and $t < $e)]
-      | "\(length) \(map(.received // 0) | add // 0)"' <<<"$HTTP_BODY" 2>/dev/null)
-  fi
+  ensure_session >/dev/null 2>&1 && sb_rpc market_my_activity '{}' && sales_note "$HTTP_BODY"
+  [[ -f $SALES ]] && read -r n g < <(awk -F'\t' -v s="$start" -v e="$end" '$2 >= s && $2 < e { n++; g += $3 } END { print n + 0, g + 0 }' "$SALES")
   read -r on og < <(awk -F'\t' -v d="$1" '$1 == d && $2 == "order" { n++; if (match($3, /\+[0-9]+$/)) g += substr($3, RSTART + 1) } END { print n + 0, g + 0 }' "$DIGEST" 2>/dev/null)
   n=$(( ${n:-0} + ${on:-0} )); g=$(( ${g:-0} + ${og:-0} ))
   (( n > 0 )) && echo "$n card(s) sold, +$g gems$( ((${on:-0} > 0)) && echo " ($on to buy orders)")"
@@ -2623,7 +2638,9 @@ loop_stop() {
 }
 
 cmd_run() {
-  local gap target first=1 last want pu fill rc rat
+  local gap target first=1 last want pu fill rc rat due=0 since=0
+  # a long command run by hand must not crash the service
+  LOCK_WAIT=7200
   ensure_profile
   ensure_device
   load_browser
@@ -2664,7 +2681,14 @@ cmd_run() {
       # the site did not answer: come back soon instead of waiting a whole gap
       (( RETRY_SOON )) && gap=$(rand 600 1200)
       RETRY_SOON=0
+      # the stock refills since the last pack, not since the missions or sales that followed
+      if (( since > 0 )); then
+        gap=$(( gap - ($(now) - since) )); (( gap < 300 )) && gap=$(rand 300 600)
+      fi
+      # the session planned before midnight still stands
+      (( due > $(now) )) && gap=$(( due - $(now) ))
     fi
+    due=0; since=0
     target=$(next_session_at "$gap")
     if routine_pending; then
       rat=$(routine_at)
@@ -2682,6 +2706,7 @@ cmd_run() {
         if (( rc == 0 )); then
           sleep "$(rand 20 90)"
           locked_session "$(max_packs)"; rc=$?
+          since=$(now)
         fi
         if (( rc == 0 && ROUTINE_SELL_MINUTES > 0 )); then
           log "selling epics and legendaries, $ROUTINE_SELL_MINUTES min at most"
@@ -2695,6 +2720,7 @@ cmd_run() {
       # do not sleep through the start of tomorrow's routine window
       rat=$(( $(TZ=Europe/Paris date -d "$(paris_day) tomorrow" +%s) + $(hm_to_sec "$ROUTINE_FROM") ))
       if (( target > rat )); then
+        due=$target
         nap $(( rat - $(now) > 0 ? rat - $(now) : 0 ))
         continue
       fi
@@ -2709,6 +2735,7 @@ cmd_run() {
     want=$(max_packs)
     (( want > 4 && $(rand 1 100) <= PARTIAL_CHANCE )) && want=$(rand 3 $(( want * 3 / 4 )))
     locked_session "$want"; rc=$?
+    since=$(now)
     if (( rc == 0 )) && missions_due; then
       sleep "$(rand 5 30)"
       if games_left; then locked play_games; else locked claim_missions; fi
@@ -2735,7 +2762,7 @@ restart_service() {
 # when run with sudo, hand the data files back to the owner of the directory
 fix_owner() {
   (( EUID == 0 )) || return 0
-  chown -f "$(stat -c %U:%G "$DIR")" "$SESSION" "$DEVICE" "$PROFILE" "$CONFIG" "$STATE" "$HISTORY" "$DIGEST" "$RARITIES" "$MYTHICS" "$AUCTIONS" "$PAUSE" "$HALT" "$LOCK" 2>/dev/null
+  chown -f "$(stat -c %U:%G "$DIR")" "$SESSION" "$DEVICE" "$PROFILE" "$CONFIG" "$STATE" "$HISTORY" "$DIGEST" "$RARITIES" "$MYTHICS" "$AUCTIONS" "$SALES" "$PAUSE" "$HALT" "$LOCK" 2>/dev/null
   return 0
 }
 

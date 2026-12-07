@@ -357,6 +357,7 @@ Everything lives next to the script and is ignored by git:
 | `digest.tsv` | Events waiting for the next recap |
 | `mythics.tsv` | Mythic alerts waiting for your 🔨 on Discord |
 | `auctions.tsv` | Mythic auctions started from Discord, until they end |
+| `sales.tsv` | Your market sales of the last 3 days, for the recap |
 | `state`, `pause`, `halted` | Runtime state |
 
 ## ⚠️ Limitations
