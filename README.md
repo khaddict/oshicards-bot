@@ -230,8 +230,8 @@ With `FUSE_DUPLICATES=1`, the nightly routine fuses after the missions, so the m
 - Epics go for `SELL_EPIC_PRICE` gems (20 by default), legendaries for `SELL_LEGENDARY_PRICE` (80), for `SELL_HOURS` hours (72).
 - It shows the cards and waits for your yes (`--yes` skips the question).
 - The market holds at most 20 of your listings at once. What fits is listed right away, legendaries first.
-- The command then stays in the terminal and checks every few minutes. It lists the next cards as listings sell, and the epics and legendaries you pull meanwhile, whoever opens the packs. It runs until you press Ctrl+C, and the cards already listed stay on the market.
-- A card whose price falls outside the site's range for it (at least a third of its value) is left out.
+- The command then stays in the terminal. While cards are waiting, it refills the free slots every 10 to 25 seconds, otherwise it checks every few minutes. It lists the next cards as listings sell, and the epics and legendaries you pull meanwhile, whoever opens the packs. It runs until you press Ctrl+C, and the cards already listed stay on the market.
+- The site sets a minimum price for each copy, about a third of its value. When your price is below it, the card is listed at that minimum.
 - When a player's buy order for a copy pays at least your price, the copy is sold to that order instead: at once, often for more, and without using a market slot.
 
 ## 🔔 Discord

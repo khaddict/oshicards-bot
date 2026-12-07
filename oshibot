@@ -2199,8 +2199,8 @@ sell_plan() {
   done
 }
 
-# Sells the copies of plan file $1: to a buy order when one pays at least the price, else listed
-# while there are free slots ($2). Sets SELL_LISTED, SELL_ORDERS, and SELL_DROP to the copies the
+# Sells the copies of plan file $1 until $2 free slots are used: to a buy order when one pays at
+# least the price, else listed, at the site's minimum when that is higher than the price. Sets SELL_LISTED, SELL_ORDERS, and SELL_DROP to the copies the
 # site will never take. 0 = ok, 1 = market unreachable, 2 = dead session, 3 = safety stop
 SELL_LISTED=0
 SELL_ORDERS=0
@@ -2218,6 +2218,7 @@ sell_list() {
     *) rm -f "$html"; err "market page unreachable ($PAGE_CODE)"; return 1 ;;
   esac
   while IFS=$'\t' read -r copy card num rar price last value name; do
+    (( SELL_LISTED < slots )) || break
     order=""
     sb_rpc best_buy_order "$(jq -nc --argjson c "$copy" '{p_copy_id: $c}')" &&
       order=$(jq -c --argjson p "$price" --argjson c "$copy" 'select(type == "object" and .id and (.mine | not) and .price >= $p)
@@ -2235,15 +2236,16 @@ sell_list() {
       [[ $ACT_STATUS == 403 || $ACT_STATUS == 429 ]] && { rm -f "$html"; halt "a buy order sale answered HTTP $ACT_STATUS"; return 3; }
       warn "$name #$num: buy order sale refused ($(jq -r '.error // empty' <<<"$ACT_BODY" 2>/dev/null)), listing it instead"
     fi
-    (( SELL_LISTED < slots )) || continue
     sb_rpc market_card_summary "$(jq -nc --argjson c "$card" '{p_card_id: $c}')" || { warn "$name #$num: price limits unreadable, skipped"; continue; }
     # the site's own bounds: at least a third of the copy's value, at most a multiple of it
     read -r lo hi hours < <(jq -r --argjson v "$value" --argjson h "$SELL_HOURS" '[
       ([.min_allowed // 1, (if (.value_floor_divisor // 0) > 0 then ($v / .value_floor_divisor | ceil) else 0 end)] | max),
       (if .price_cap then ([.price_cap.min, .price_cap.factor * $v] | max) else 0 end),
       (if (.durations // [$h]) | index($h) then $h else (.durations | max) end)] | @tsv' <<<"$HTTP_BODY")
-    if (( price < lo )) || (( hi > 0 && price > hi )); then
-      warn "$name #$num: $price gems is outside the site's range ($lo to $( ((hi > 0)) && echo "$hi" || echo "no limit")), left out"
+    [[ $lo =~ ^[0-9]+$ ]] || { warn "$name #$num: price limits unreadable, skipped"; continue; }
+    (( price < lo )) && price=$lo
+    if (( ${hi%.*} > 0 && price > ${hi%.*} )); then
+      warn "$name #$num: $price gems is above the site's limit ($hi), left out"
       SELL_DROP+="$copy "; continue
     fi
     idle "$(rand 3 8)"
@@ -2266,6 +2268,15 @@ SELL_WAITING=0
 SELL_SKIP=" "
 sell_refill() {
   local plan todo rc=0
+  # cards were already waiting: as long as the market is full, one small request is enough
+  if (( SELL_WAITING > 0 )); then
+    SELL_LISTED=0; SELL_ORDERS=0
+    load_browser
+    ensure_session; rc=$?
+    (( rc == 0 )) || return $(( rc == 2 ? 2 : 1 ))
+    sb_rpc market_my_activity '{}' || return 1
+    (( $(jq -r '(.max_active // 0) - (.active_count // 0)' <<<"$HTTP_BODY") > 0 )) || return 0
+  fi
   plan=$(mktemp); todo=$(mktemp)
   sell_plan "$plan"; rc=$?
   if (( rc != 0 )); then
@@ -2273,7 +2284,7 @@ sell_refill() {
   fi
   awk -F'\t' -v skip="$SELL_SKIP" 'index(skip, " " $1 " ") == 0' "$plan" >"$todo"
   SELL_LISTED=0; SELL_ORDERS=0; SELL_DROP=""
-  if [[ -s $todo ]]; then
+  if (( SELL_SLOTS > 0 )) && [[ -s $todo ]]; then
     sell_list "$todo" "$SELL_SLOTS"; rc=$?
   fi
   SELL_SKIP+="$SELL_DROP"
@@ -2893,6 +2904,7 @@ cmd_sell() {
 # $2 = once: stop as soon as everything is listed. 0 = ok, 2 = dead session, 3 = safety stop
 sell_watch() {
   local end=0 rc said="" wait once=${2:-}
+  SELL_WAITING=0
   (( $1 > 0 )) && end=$(( $(now) + $1 ))
   while true; do
     locked sell_refill; rc=$?
@@ -2903,12 +2915,15 @@ sell_watch() {
     fi
     if (( rc == 0 )); then
       if (( SELL_WAITING > 0 )); then
-        log "$SELL_WAITING card(s) waiting for a free market slot"; said=""
-      elif [[ -z $said ]]; then
+        [[ $said == "$SELL_WAITING waiting" ]] || log "$SELL_WAITING card(s) waiting for a free market slot"
+        said="$SELL_WAITING waiting"
+      elif [[ $said != 1 ]]; then
         log "everything is on the market, watching for new epics and legendaries"; said=1
       fi
     fi
+    # cards often sell within seconds: refill quickly while some are waiting
     wait=$(rand 180 420)
+    (( rc == 0 && SELL_WAITING > 0 )) && wait=$(rand 10 25)
     if (( end > 0 && $(now) + wait > end )); then
       log "selling time over"; return 0
     fi
