@@ -2575,6 +2575,8 @@ cmd_run() {
         log "daily routine at $(date -d "@$rat" '+%a %H:%M') (in $(( (rat - $(now)) / 60 )) min)"
         nap $(( rat - $(now) ))
         (( $(pause_until) > $(now) )) && continue
+        # it may have been run by hand meanwhile
+        routine_pending || continue
         locked daily_routine; rc=$?
         # the stock filled up while waiting for the routine: open it before going on
         if (( rc == 0 )); then
